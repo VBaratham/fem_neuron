@@ -11,9 +11,12 @@ Currently: only `PassiveLeak` (M1). HH and more channel types ride in
 at M3+. Eventually (M6) we generate these from NMODL ASTs.
 
 Note: cgx ships separate `IonicModel` ABCs in its EMI and KNP-EMI
-modules. M1–M2 use EMI; M3+ use KNP-EMI (for ion-specific reversal
-potentials). The same `PassiveLeak` semantics apply in both — we
-provide both subclasses below.
+modules. We use **KNP-EMI throughout** (cgx's EMI module has unfixed
+upstream bugs — see PROJECT_PLAN log entries for 2026-04-25). For a
+"passive cable" use case in KNP-EMI we route all leak current through
+one ion (default Cl) so the membrane current density is exactly
+`g_leak * (phi_m - e_leak)` on each facet, decoupled from Nernst
+potentials of other ions.
 """
 
 from fem_neuron.mechanisms.passive import PassiveLeak

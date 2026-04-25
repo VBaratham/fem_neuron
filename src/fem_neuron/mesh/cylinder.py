@@ -129,9 +129,16 @@ def cylinder_to_xdmf(spec: CylinderMeshSpec, out_stem: Path) -> Path:
     facet_tags.name = "ft"
 
     # ---------------- write ----------------
+    # Write both cell tags and facet tags into the same file as well as a
+    # separate facets-only file. cgx picks `ct_name="ct", ft_name="ft"` only
+    # when mesh_file == facet_file (or "square" is in the path); the unified
+    # file is what we point cgx at via both `cell_tag_file` and
+    # `facet_tag_file`. The `<stem>_facets.xdmf` companion is kept for
+    # external tools / debug.
     with dolfinx.io.XDMFFile(comm, mesh_path, "w") as f:
         f.write_mesh(mesh)
         f.write_meshtags(cell_tags, mesh.geometry)
+        f.write_meshtags(facet_tags, mesh.geometry)
     with dolfinx.io.XDMFFile(comm, facets_path, "w") as f:
         f.write_mesh(mesh)
         f.write_meshtags(facet_tags, mesh.geometry)

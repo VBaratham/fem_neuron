@@ -6,9 +6,9 @@ leak. We expect V_m(t) → E_leak as t → ∞ with time constant τ_m = C_m / g
 
 If this passes, we know:
 - our cylinder mesher produces a cgx-loadable XDMF pair
-- our PassiveLeak ionic-model subclass is wired into cgx's EMI weak form
+- our PassiveLeak ionic-model subclass is wired into cgx's KNP-EMI weak form
 - the multiphenicsx + scifem-shim + cgx stack actually solves and
-  updates phi_M timestep-to-timestep
+  updates phi_m timestep-to-timestep
 
 Spatial validation against the analytic cable formula and against NEURON
 comes in a follow-up test (with current injection).
@@ -27,7 +27,6 @@ import yaml
 def test_passive_relaxation_cylinder(tmp_path: Path):
     pytest.importorskip("dolfinx")
     pytest.importorskip("CGx")
-    from mpi4py import MPI
 
     from fem_neuron.mesh import cylinder_to_xdmf
     from fem_neuron.mesh.cylinder import CylinderMeshSpec
@@ -46,78 +45,126 @@ def test_passive_relaxation_cylinder(tmp_path: Path):
     # NEURON-style values converted to SI:
     #   R_m = 10000 Ω·cm² → g_leak = 1/R_m = 1e-4 S/cm² = 1.0 S/m²
     #   C_m = 1 µF/cm² = 0.01 F/m²
-    #   E_leak = -65 mV = -0.065 V
+    #   E_leak = -70 mV = -0.070 V
     g_leak = 1.0
     e_leak = -0.070
-    phi_m_initial = -0.065  # V
+    phi_m_initial = -0.065  # V — start 5 mV away from e_leak
     C_M = 0.01
-    sigma_i, sigma_e = 1.0, 0.3
     tau_m = C_M / g_leak  # seconds
     dt = tau_m / 10.0
     n_steps = 30  # → simulate 3 τ_m, V_m should be ~95% of the way to E_leak
 
-    # ---- write YAML config ----
+    # ---- write KNP-EMI YAML config ----
     cfg = {
-        "problem_type": "EMI",
+        "problem_type": "KNP-EMI",
         "dt": dt,
         "time_steps": n_steps,
         "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
         "C_M": C_M,
-        "sigma_i": sigma_i,
-        "sigma_e": sigma_e,
+        # cgx prepends `input_dir` (default "./") to mesh paths, which breaks
+        # absolute paths. Override input_dir to empty so our absolute paths
+        # work as-is.
+        "input_dir": "",
+        "output_dir": str(tmp_path / "out") + "/",
         "mesh_file": str(mesh_path),
         "cell_tag_file": str(mesh_path),
-        "facet_tag_file": str(facets_path),
+        # cgx selects ct_name="ct", ft_name="ft" only when mesh==facet path;
+        # otherwise it tries to read meshtags named "mesh". Point both at the
+        # combined XDMF file (which contains both ct and ft).
+        "facet_tag_file": str(mesh_path),
+        # cgx's parse_tags allows "intra"/"extra"/"membrane"/"boundary"
         "tags": {"intra": [1], "extra": 2, "membrane": [4], "boundary": [3]},
+        "ics_tags": [1],
+        "ecs_tags": [2],
+        "boundary_tags": [3],
+        "membrane_tags": [4],
         "mesh_conversion_factor": 1e-6,  # micron coords → meter physics
+        "initial_conditions": {
+            "phi_m": phi_m_initial,
+            # KNP-EMI requires Na, K, Cl initial concentrations and HH gating
+            # variables even when we don't use them. Plausible neuronal values.
+            "Na_i": 12.0, "Na_e": 140.0,
+            "K_i": 130.0, "K_e": 4.0,
+            "Cl_i": 5.0, "Cl_e": 134.0,
+            "n": 0.276, "m": 0.0379, "h": 0.688,
+        },
+        "stimulus": {
+            "conductance": {"g_syn_bar": 0.0},
+            "a_syn": 1.0, "T_stim": 1.0, "scale": False,
+        },
+        "solver": {
+            "direct": True,
+            "output": {
+                "save_xdmf": False, "save_cpoints": False,
+                "save_pngs": False, "save_dat": False,
+            },
+        },
     }
     cfg_path = tmp_path / "passive.yaml"
     with cfg_path.open("w") as f:
         yaml.safe_dump(cfg, f)
 
-    # ---- build problem; bypass add_ionic_model (which whitelists HH/Passive only) ----
-    from CGx.EMI.EMIx_problem import ProblemEMI
-    from CGx.EMI.EMIx_solver import SolverEMI
+    # ---- build problem ----
+    from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
+    from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
 
-    problem = ProblemEMI(str(cfg_path))
-    problem.phi_M_init = phi_m_initial  # override default class attr
+    problem = ProblemKNPEMI(config_file=str(cfg_path))
 
-    leak = PassiveLeak(problem, g_leak=g_leak, e_leak=e_leak)
-    problem.ionic_models = []  # clear any auto-attached models
+    # Zero out cgx's default per-ion leak conductances; our PassiveLeak handles
+    # all leak current through Cl. (Without this, cgx's HH-style leak would
+    # contribute a tiny non-zero current per ion.)
+    problem.g_Na_leak.value = 0.0
+    problem.g_K_leak.value = 0.0
+    problem.g_Cl_leak.value = 0.0
+
+    # Initial conditions + ionic model attachment
+    problem.set_initial_conditions()
+    leak = PassiveLeak(problem, g_leak=g_leak, e_leak=e_leak, ion_name="Cl")
     problem.init_ionic_models([leak])
+    problem.setup_variational_form()
 
-    solver = SolverEMI(problem, save_xdmfs=False, save_pngs=False)
+    # Solver — disable verbose KSP output for tests
+    problem.solver_config["view_ksp"] = False
+    solver = SolverKNPEMI(problem, solver_config=problem.solver_config)
     solver.solve()
 
-    # ---- read out phi_M at membrane DOFs ----
-    # phi_M is a CG1 function on the whole mesh; only DOFs touching a
-    # membrane facet have meaningful values. Use the cell-tag boundary as a proxy.
-    phi_m_final = problem.phi_M.x.array
-    assert np.all(np.isfinite(phi_m_final)), "phi_M went non-finite"
+    # ---- read out phi_m at MEMBRANE DOFs and check relaxation ----
+    # phi_m_prev = phi_i − phi_e is defined on the whole mesh, but only its
+    # values at DOFs lying on a membrane facet are physically meaningful.
+    # In the bulk, phi_i and phi_e each evolve under the Poisson eqs and
+    # their difference is just numerical noise. We average over membrane DOFs.
+    import dolfinx
+    phi_m_final = problem.phi_m_prev.x.array
+    assert np.all(np.isfinite(phi_m_final)), "phi_m went non-finite"
 
-    # We expect the membrane potential to relax toward e_leak. Without current
-    # injection or spatial gradient, the steady-state value at all membrane
-    # points is exactly e_leak.
-    # After 3 τ_m of pure RC: V(t)/V(0) ≈ exp(-3) ≈ 0.05, so V should be
-    # within ~5% of e_leak relative to the initial gap (initial − e_leak = 5mV).
-    expected_after_3tau = e_leak + (phi_m_initial - e_leak) * np.exp(-n_steps * dt / tau_m)
+    membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
+    mem_dim = problem.mesh.topology.dim - 1
+    membrane_dofs = dolfinx.fem.locate_dofs_topological(
+        problem.phi_m_prev.function_space, mem_dim, membrane_facets
+    )
+    print(
+        f"\n[M1 passive relaxation, KNP-EMI]"
+        f"\n  membrane facets: {len(membrane_facets)}; membrane dofs: {len(membrane_dofs)}"
+    )
+    assert len(membrane_dofs) > 0, "no membrane DOFs located"
 
-    # Sample only the values that actually changed (the initial array was set
-    # uniformly to phi_M_init; everywhere off-membrane should still be near it).
-    changed = np.abs(phi_m_final - phi_m_initial) > 1e-6
-    assert changed.any(), "phi_M did not change at all — solver effectively a no-op?"
-    moved_to = phi_m_final[changed].mean()
+    moved_to = phi_m_final[membrane_dofs].mean()
+    expected_after_3tau = e_leak + (phi_m_initial - e_leak) * np.exp(
+        -n_steps * dt / tau_m
+    )
 
-    print(f"\n[M1 passive relaxation]")
     print(f"  initial V_m       = {phi_m_initial * 1000:.3f} mV")
     print(f"  e_leak            = {e_leak * 1000:.3f} mV")
     print(f"  expected V_m(3τ_m) ≈ {expected_after_3tau * 1000:.3f} mV")
-    print(f"  observed V_m mean  = {moved_to * 1000:.3f} mV  (over {changed.sum()} DOFs)")
-    print(f"  observed V_m range = [{phi_m_final[changed].min()*1000:.3f}, {phi_m_final[changed].max()*1000:.3f}] mV")
+    print(f"  observed V_m mean  = {moved_to * 1000:.3f} mV (membrane only)")
+    print(
+        f"  observed V_m range = [{phi_m_final[membrane_dofs].min()*1000:.3f}, "
+        f"{phi_m_final[membrane_dofs].max()*1000:.3f}] mV"
+    )
 
-    # Loose acceptance for first wire-up: the membrane potential should have
-    # moved at least halfway from its initial value toward e_leak. Tightening
-    # to RMS error vs. analytic comes in a follow-up.
+    # Loose acceptance for first wire-up: V_m should have moved at least
+    # halfway from initial toward e_leak. Tighter assertions follow once
+    # we add IClamp + spatial cable validation.
     halfway = (phi_m_initial + e_leak) / 2.0
     assert moved_to < halfway, (
         f"V_m mean ({moved_to*1000:.3f} mV) did not pass halfway "
