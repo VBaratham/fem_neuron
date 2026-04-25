@@ -9,7 +9,14 @@ from ufl      import grad, inner
 from mpi4py   import MPI
 from petsc4py import PETSc
 from CGx.EMI.EMIx_ionic_model    import g_syn_none, HH_model, Passive_model, IonicModel
-from CGx.utils.setup_mms         import SetupMMS, mark_MMS_boundaries
+# fem_neuron patch: SetupMMS and mark_MMS_boundaries are missing from upstream
+# CGx.utils.setup_mms (only KNP-EMI's ExactSolutionsKNPEMI is defined). They're
+# only used when MMS_test=True; stub them so non-MMS use cases work.
+try:
+    from CGx.utils.setup_mms     import SetupMMS, mark_MMS_boundaries  # type: ignore[attr-defined]
+except ImportError:
+    SetupMMS = None
+    mark_MMS_boundaries = None
 from CGx.utils.mixed_dim_problem import MixedDimensionalProblem
 
 print = PETSc.Sys.Print
