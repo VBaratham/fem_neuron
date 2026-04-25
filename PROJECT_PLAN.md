@@ -56,28 +56,32 @@ Adjacent (NOT EMI):
 
 ## Validation hierarchy
 
-We will verify against analytic solutions and NEURON itself, in order. Tiers 0–8 (refined from initial draft after surveying the EMI literature):
+Every tier compares **two axes**:
 
-| Tier | Test | Compare against | Metric |
-| --- | --- | --- | --- |
-| 0 | Passive cylinder, single segment, current step | analytic cable + NEURON | V_m(t) RMSE |
-| 1 | Passive cylinder, spatially extended | analytic Rall + NEURON | V_m(x,t) attenuation profile RMSE |
-| 2 | Single-compartment HH (sphere) | NEURON | spike shape, threshold, F–I curve |
-| 3 | Branched passive Y-junction | analytic Rall + NEURON | V_m at branchpoints, current division |
-| 4 | Branched HH | NEURON | spike propagation, conduction velocity |
-| 5 | **Mainen & Sejnowski 1996** L5 reconstruction (Na/K/Ca/Ih) | NEURON | spike shape, bAP, burst pattern |
-| 6 | **Hay et al. 2011** L5 PC (BBP-style channels) | NEURON | dendritic Ca spikes, BAC firing |
-| 7 | **Blue Brain L5 PC** from BBP portal | NEURON via BluePyOpt | full firing repertoire |
-| 8 | Two-cell ephaptic / probe-coupled | nEuronMI / Buccino 2019; LFPy as cable-approx baseline | V_e at MEA electrodes, EAP cosine similarity, footprint |
+1. **V_m vs. NEURON (or analytic where available)** — confirms the FEM reproduces the cable solution where the cable equation is accurate.
+2. **V_e vs. LFPy** — at every tier where the simulation has a non-trivial extracellular field, we compute LFPy's line-source V_e from the equivalent NEURON simulation at standard MEA-like recording positions and compare to our FEM-derived V_e. This is the whole scientific point of the project: the gap between FEM-V_e and LFPy-V_e is the error LFPy is making, and we want to characterize it across the model-complexity hierarchy.
 
-Tiers 0–4 validate that our FEM faithfully reproduces NEURON's cable solution where the cable equation is accurate (i.e. `σ_e → 0` limit, sealed end). Tier 8 is where the project earns its keep — V_e with line-source approximation is the LFPy baseline we want to *beat*.
+Tiers 0–8:
+
+| Tier | Test | V_m baseline | V_e baseline (LFPy) | Notes |
+| --- | --- | --- | --- | --- |
+| 0 | Passive cylinder, single segment, current step | analytic cable + NEURON | LFPy on equivalent NEURON sim | sanity check; FEM and LFPy should agree closely in the far-field |
+| 1 | Passive cylinder, spatially extended | analytic Rall + NEURON | LFPy | first chance to see near-membrane V_e divergence between FEM and line-source |
+| 2 | Single-compartment HH (sphere) | NEURON | LFPy | spike-driven V_e — LFPy point/line-source assumption is borderline for a sphere |
+| 3 | Branched passive Y-junction | analytic Rall + NEURON | LFPy | current-division effects on V_e at branchpoints |
+| 4 | Branched HH | NEURON | LFPy | propagation effects on V_e |
+| 5 | **Mainen & Sejnowski 1996** L5 reconstruction (Na/K/Ca/Ih) | NEURON | LFPy | first realistic morphology + active channels |
+| 6 | **Hay et al. 2011** L5 PC (BBP-style channels) | NEURON | LFPy | dendritic Ca spikes, BAC firing, EAP shape |
+| 7 | **Blue Brain L5 PC** from BBP portal | NEURON via BluePyOpt | LFPy | full firing repertoire |
+| 8 | Two-cell ephaptic / probe-coupled | nEuronMI / Buccino 2019 | LFPy (with and without explicit probe geometry) | V_e at MEA electrodes; LFPy *cannot* see the probe — this is where line-source breaks |
 
 **Quantitative metrics** (standard in the EMI/LFP literature, e.g. Buccino 2019, Jæger 2026):
 - V_m(t) RMSE at soma and distal dendrite, per tier
-- V_e RMSE at standard MEA electrode positions vs. LFPy line-source approximation
+- **V_e RMSE between FEM and LFPy** at standard MEA electrode positions, per tier — the headline plot
 - Spike-time precision (jitter, Δt of first spike)
 - Conduction velocity along axon
-- EAP waveform cosine similarity, peak-amplitude ratio, MEA footprint spread (tier 8)
+- EAP waveform cosine similarity, peak-amplitude ratio, MEA footprint spread (tier 5+)
+- Where FEM ≠ LFPy: characterize *why* (near-field vs. far-field, soma vs. dendrite, with/without probe geometry, etc.)
 
 ## Milestones
 

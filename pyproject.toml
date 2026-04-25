@@ -30,6 +30,12 @@ neuron-compare = [
     # For validation against NEURON itself.
     "neuron",
 ]
+lfpy-compare = [
+    # For comparing FEM-derived V_e against LFPy's line-source approximation
+    # at every validation tier. See PROJECT_PLAN.md "Validation hierarchy".
+    "neuron",
+    "LFPy",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
