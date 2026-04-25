@@ -14,10 +14,25 @@ from fem_neuron._validation.cable_analytic import (
     sealed_cylinder_steady_state_voltage_mV,
     tau_m_ms,
 )
+from fem_neuron._validation.cylinder_compare import (
+    CylinderScenario,
+    SimResult,
+    analytic_uniform_rc_decay,
+    run_fem,
+    run_neuron,
+)
+from fem_neuron._validation.plotting import plot_spatial, plot_temporal
 
 __all__ = [
     "space_constant_um",
     "input_resistance_megohm",
     "sealed_cylinder_steady_state_voltage_mV",
     "tau_m_ms",
+    "CylinderScenario",
+    "SimResult",
+    "analytic_uniform_rc_decay",
+    "run_fem",
+    "run_neuron",
+    "plot_spatial",
+    "plot_temporal",
 ]

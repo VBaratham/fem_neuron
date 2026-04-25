@@ -26,3 +26,8 @@ third_party/*_eval/
 .cache/
 # cgx default output (XDMFs of solver state, plots).
 output/
+
+# Example-script-generated figures are committed deliberately so reviewers
+# can see them without running anything. (Override via `git add -f` if
+# replacing.) Comment-out to ignore instead.
+# examples/figures/

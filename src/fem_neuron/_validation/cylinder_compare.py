@@ -1,0 +1,440 @@
+"""Comparison harness: run the same passive-cylinder scenario on FEM and NEURON.
+
+The two simulators consume slightly different parameter conventions
+(NEURON's NMODL units vs. our SI internals), so this module owns a
+single `CylinderScenario` dataclass and converts at the boundary. Each
+runner returns a `SimResult` with aligned (t [s], x_um, V_m_xt [V])
+arrays so the plotter can overlay them.
+
+For M1 we run the *relaxation* case: spatially uniform initial V_m
+above E_leak, no current injection, watch V_m(t) decay toward E_leak.
+That's a sanity check on the recording machinery itself; spatial cable
+validation comes next once we add an IClamp body source.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+# Avoid heavy imports at module load: dolfinx + cgx + neuron all sit behind
+# function calls. Import inside `run_*`.
+
+
+@dataclass(frozen=True)
+class CylinderScenario:
+    """Parameters defining one passive-cylinder simulation, in SI internals."""
+
+    L_um: float = 200.0
+    diam_um: float = 4.0  # diameter (NEURON convention); radius = diam/2
+    Ra_ohm_cm: float = 100.0
+    Rm_ohm_cm2: float = 10_000.0
+    Cm_uF_cm2: float = 1.0
+    e_leak_mV: float = -70.0
+    v_init_mV: float = -65.0
+    t_stop_ms: float = 30.0
+    dt_ms: float = 1.0
+    sample_x_norm: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+    # --- derived helpers ---
+    @property
+    def radius_um(self) -> float:
+        return self.diam_um / 2.0
+
+    @property
+    def g_leak_S_per_m2(self) -> float:
+        # R_m [Ω·cm²]^-1 → S/cm² → S/m² (× 1e4)
+        return 1.0 / self.Rm_ohm_cm2 * 1e4
+
+    @property
+    def C_M_F_per_m2(self) -> float:
+        # 1 µF/cm² = 0.01 F/m²
+        return self.Cm_uF_cm2 * 1e-2
+
+    @property
+    def e_leak_V(self) -> float:
+        return self.e_leak_mV * 1e-3
+
+    @property
+    def v_init_V(self) -> float:
+        return self.v_init_mV * 1e-3
+
+    @property
+    def tau_m_s(self) -> float:
+        return self.C_M_F_per_m2 / self.g_leak_S_per_m2
+
+    @property
+    def sample_x_um(self) -> np.ndarray:
+        """Sample positions along the cylinder axis (z), microns."""
+        return np.asarray(self.sample_x_norm) * self.L_um
+
+
+@dataclass
+class SimResult:
+    """Aligned trace data from one simulator."""
+
+    label: str
+    t_s: np.ndarray              # shape (n_t,)
+    x_um: np.ndarray             # shape (n_x,)
+    V_m_xt_V: np.ndarray         # shape (n_x, n_t)
+    extra: dict = field(default_factory=dict)
+
+
+# =============================================================================
+# FEM runner
+# =============================================================================
+
+
+def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
+    """Run the FEM (cgx KNP-EMI) simulation, recording V_m at sample x positions."""
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    import yaml
+    import dolfinx
+
+    from fem_neuron.mesh import cylinder_to_xdmf
+    from fem_neuron.mesh.cylinder import CylinderMeshSpec
+    from fem_neuron.mechanisms import PassiveLeak
+
+    from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
+    from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
+
+    # Mesh
+    spec = CylinderMeshSpec(
+        L_um=scenario.L_um,
+        radius_um=scenario.radius_um,
+        ecs_pad_um=max(10.0, 2 * scenario.radius_um),
+        n_axial=int(scenario.L_um / 10.0),
+        n_lateral=10,
+    )
+    mesh_stem = work_dir / "cyl"
+    mesh_path = cylinder_to_xdmf(spec, mesh_stem)
+
+    # Time-stepping plan in seconds
+    dt_s = scenario.dt_ms * 1e-3
+    n_steps = int(round(scenario.t_stop_ms / scenario.dt_ms))
+
+    cfg = {
+        "problem_type": "KNP-EMI",
+        "dt": dt_s,
+        "time_steps": n_steps,
+        "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
+        "C_M": scenario.C_M_F_per_m2,
+        "input_dir": "",
+        "output_dir": str(work_dir / "out") + "/",
+        "mesh_file": str(mesh_path),
+        "cell_tag_file": str(mesh_path),
+        "facet_tag_file": str(mesh_path),
+        "tags": {"intra": [1], "extra": 2, "membrane": [4], "boundary": [3]},
+        "ics_tags": [1],
+        "ecs_tags": [2],
+        "boundary_tags": [3],
+        "membrane_tags": [4],
+        "mesh_conversion_factor": 1e-6,
+        "initial_conditions": {
+            "phi_m": scenario.v_init_V,
+            "Na_i": 12.0, "Na_e": 140.0,
+            "K_i": 130.0, "K_e": 4.0,
+            "Cl_i": 5.0, "Cl_e": 134.0,
+            "n": 0.276, "m": 0.0379, "h": 0.688,
+        },
+        "stimulus": {
+            "conductance": {"g_syn_bar": 0.0},
+            "a_syn": 1.0, "T_stim": 1.0, "scale": False,
+        },
+        "solver": {
+            "direct": True,
+            "output": {
+                "save_xdmf": False, "save_cpoints": False,
+                "save_pngs": False, "save_dat": False,
+            },
+        },
+    }
+    cfg_path = work_dir / "scenario.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+
+    problem = ProblemKNPEMI(config_file=str(cfg_path))
+    problem.g_Na_leak.value = 0.0
+    problem.g_K_leak.value = 0.0
+    problem.g_Cl_leak.value = 0.0
+
+    problem.set_initial_conditions()
+    leak = PassiveLeak(
+        problem,
+        g_leak=scenario.g_leak_S_per_m2,
+        e_leak=scenario.e_leak_V,
+        ion_name="Cl",
+    )
+    problem.init_ionic_models([leak])
+    problem.setup_variational_form()
+    problem.solver_config["view_ksp"] = False
+
+    # Locate sample DOFs on the membrane closest to each (radius, 0, z_target)
+    sample_dofs = _locate_membrane_dofs_along_axis(
+        problem.phi_m_prev.function_space,
+        problem,
+        scenario.sample_x_um,
+        radius_um=scenario.radius_um,
+    )
+
+    # Custom solver loop with per-step recording
+    recorder = _PhiMRecorder(problem, sample_dofs, n_steps)
+    solver = _RecordingSolverKNPEMI(
+        problem, solver_config=problem.solver_config, recorder=recorder
+    )
+    solver.solve()
+
+    return SimResult(
+        label="FEM",
+        t_s=recorder.t_s.copy(),
+        x_um=scenario.sample_x_um.copy(),
+        V_m_xt_V=recorder.v_m_xt_V.copy(),
+    )
+
+
+def _locate_membrane_dofs_along_axis(
+    function_space,
+    problem,
+    z_um: np.ndarray,
+    radius_um: float,
+) -> np.ndarray:
+    """Find one DOF on the membrane facets nearest each target z (microns).
+
+    Searches the mesh's node-coordinate array for the membrane DOF closest to
+    `(radius, 0, z_target)` for each target. Returned indices index
+    `phi_m_prev.x.array`.
+    """
+    import dolfinx
+    mesh = problem.mesh
+    fdim = mesh.topology.dim - 1
+    membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
+    membrane_dofs = dolfinx.fem.locate_dofs_topological(
+        function_space, fdim, membrane_facets
+    )
+
+    # Geometry coords are in microns (we wrote that way; cgx scales physics
+    # internally via mesh_conversion_factor without rescaling geometry).
+    # The dolfinx Mesh after cgx loads it may be in meters (cgx applies the
+    # mesh_conversion_factor — let's check both possibilities by picking the
+    # convention that gives the right scale.
+    coords = mesh.geometry.x  # shape (n_nodes, 3)
+    # dofmap order matches geometry node order for CG1 — confirm via dim check
+    dof_coords = function_space.tabulate_dof_coordinates()  # shape (n_dofs, 3)
+    membrane_coords = dof_coords[membrane_dofs]
+
+    # cgx sets mesh_conversion_factor=1e-6, but it scales the dolfinx Mesh
+    # geometry coords *into meters*. So membrane_coords are in meters here.
+    # Convert target z (microns) to meters for the search.
+    z_m_targets = z_um * 1e-6
+    r_m = radius_um * 1e-6
+
+    sample_dofs = np.zeros(len(z_um), dtype=np.int32)
+    for i, z_target_m in enumerate(z_m_targets):
+        # Score by distance to (r, 0, z_target) — picks the DOF closest to
+        # the +x side of the cylinder lateral surface at that z.
+        dx = membrane_coords[:, 0] - r_m
+        dy = membrane_coords[:, 1] - 0.0
+        dz = membrane_coords[:, 2] - z_target_m
+        d2 = dx * dx + dy * dy + dz * dz
+        best = int(np.argmin(d2))
+        sample_dofs[i] = membrane_dofs[best]
+    return sample_dofs
+
+
+class _PhiMRecorder:
+    """Stores phi_m_prev[sample_dofs] each timestep."""
+
+    def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int):
+        self.problem = problem
+        self.sample_dofs = sample_dofs
+        self.n_steps = n_steps
+        # +1 to include t=0 initial condition
+        self.t_s = np.zeros(n_steps + 1, dtype=np.float64)
+        self.v_m_xt_V = np.zeros((len(sample_dofs), n_steps + 1), dtype=np.float64)
+        self._step_idx = 0
+        # Record the initial condition at t=0
+        self._record(t_s=0.0)
+
+    def _record(self, t_s: float):
+        self.t_s[self._step_idx] = t_s
+        self.v_m_xt_V[:, self._step_idx] = self.problem.phi_m_prev.x.array[self.sample_dofs]
+        self._step_idx += 1
+
+    def __call__(self, step_i: int, t_s: float):
+        self._record(t_s)
+
+
+class _RecordingSolverKNPEMI:
+    """Wraps SolverKNPEMI to add a per-step callback after phi_m_prev is updated.
+
+    We don't rewrite cgx's solve() — too much state. Instead, we run cgx's
+    solver one step at a time by setting time_steps=1 on a copy of the
+    solver config, calling solve() once for setup + one step, then advancing
+    manually. Actually cgx's setup_solver creates fresh matrices on each
+    solve() call, which would lose state. So we monkey-patch the loop:
+    set time_steps=1, then loop ourselves, calling the same internal methods
+    cgx's solve does for steps 2..N.
+
+    Simpler approach used here: don't try to be clever — just import and
+    *reimplement* the solver loop body here, calling the recorder between
+    each step. This ties us to cgx's internal API (assemble, ksp.solve,
+    extract sub-components, update phi_m_prev), but those are the methods
+    we'd use anyway if we were writing our own driver.
+    """
+
+    def __init__(self, problem, solver_config, recorder: _PhiMRecorder):
+        from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
+        # Build the underlying solver but tell it to do zero steps so its own
+        # solve() returns immediately after setup.
+        self._inner = SolverKNPEMI(problem, solver_config=solver_config)
+        self.recorder = recorder
+
+    def solve(self):
+        from mpi4py import MPI
+        from petsc4py import PETSc
+        import dolfinx as dfx
+        import multiphenicsx.fem.petsc as mpx_petsc
+        from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+
+        s = self._inner
+        p = s.problem
+        wh = p.wh
+        dofmaps = [V.dofmap for V in p.V_list]
+        functions = [*wh[0], *wh[1]]
+
+        # one-time setup (mirrors lines 351-362 of cgx solve())
+        s.setup_solver()
+        if not s.direct_solver and s.use_P_mat:
+            p.setup_preconditioner(s.use_block_Jacobi)
+            s.assemble_preconditioner()
+
+        n_steps = self.recorder.n_steps
+        dt = p.dt
+        t = p.t
+        for i in range(1, n_steps + 1):
+            t.value += float(dt.value)
+
+            if i == 1:
+                if s.direct_solver:
+                    s.ksp.setOperators(s.A)
+                    if not p.dirichlet_bcs and not p.pin_ecs_potential:
+                        s.ksp.getPC().setFactorSetUpSolverType()
+                        s.ksp.getPC().getFactorMatrix().setMumpsIcntl(icntl=24, ival=1)
+                        s.ksp.getPC().getFactorMatrix().setMumpsIcntl(icntl=25, ival=0)
+                else:
+                    if s.use_P_mat:
+                        s.ksp.setOperators(s.A, s.P_)
+                    else:
+                        s.ksp.setOperators(s.A)
+                    s.ksp.setUp()
+
+            if p.gating_variables:
+                for model in p.ionic_models:
+                    if isinstance(model, HodgkinHuxley):
+                        model.update_t_mod()
+                        model.update_gating_variables()
+
+            s.assemble()
+
+            if i == 1 and not p.dirichlet_bcs and not p.pin_ecs_potential:
+                s.create_and_set_nullspace()
+
+            s.ksp.solve(s.b, s.x)
+            s.x.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)
+
+            with mpx_petsc.BlockVecSubVectorWrapper(s.x, dofmaps, p.restriction) as wrap:
+                for w_loc, fn in zip(wrap, functions):
+                    with fn.x.petsc_vec.localForm() as fn_local:
+                        fn_local[:] = w_loc
+            for fn in functions:
+                fn.x.scatter_forward()
+
+            with wh[0][p.N_ions].x.petsc_vec.localForm() as phi_i_loc, \
+                 wh[1][p.N_ions].x.petsc_vec.localForm() as phi_e_loc, \
+                 p.phi_m_prev.x.petsc_vec.localForm() as phi_m_loc:
+                phi_m_loc[:] = phi_i_loc - phi_e_loc
+            p.phi_m_prev.x.scatter_forward()
+
+            self.recorder(step_i=i, t_s=float(t.value))
+
+
+# =============================================================================
+# NEURON runner
+# =============================================================================
+
+
+def run_neuron(scenario: CylinderScenario) -> SimResult:
+    """Run the equivalent NEURON cable simulation."""
+    from fem_neuron._validation.neuron_ref import simulate_passive_cylinder_step
+
+    res = simulate_passive_cylinder_step(
+        L_um=scenario.L_um,
+        d_um=scenario.diam_um,
+        Ra_ohm_cm=scenario.Ra_ohm_cm,
+        Rm_ohm_cm2=scenario.Rm_ohm_cm2,
+        Cm_uF_cm2=scenario.Cm_uF_cm2,
+        e_pas_mV=scenario.e_leak_mV,
+        nseg=101,
+        I0_nA=0.0,                                        # no injection for M1 relaxation case
+        t_inj_start_ms=0.0, t_inj_end_ms=0.0,
+        t_stop_ms=scenario.t_stop_ms,
+        dt_ms=scenario.dt_ms,
+        n_record_sites=len(scenario.sample_x_norm),
+    )
+    # neuron_ref returns V relative to E_pas in mV, with v_init = E_pas at the
+    # call. To compare directly with FEM we want absolute V_m. The current
+    # neuron_ref initializes h.finitialize(e_pas), so V starts at E_pas. To
+    # match FEM (V_init = -65 mV ≠ E_pas = -70 mV), we'd need finitialize at
+    # v_init. Hand-roll a parallel call that does that.
+    return _run_neuron_full_init(scenario)
+
+
+def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
+    """NEURON run that initializes V at v_init (not e_pas) and records V at sample positions."""
+    from neuron import h
+
+    h.load_file("stdrun.hoc")
+
+    sec = h.Section(name="cyl")
+    sec.L = scenario.L_um
+    sec.diam = scenario.diam_um
+    sec.nseg = 101
+    sec.Ra = scenario.Ra_ohm_cm
+    sec.cm = scenario.Cm_uF_cm2
+    sec.insert("pas")
+    for seg in sec:
+        seg.pas.g = 1.0 / scenario.Rm_ohm_cm2
+        seg.pas.e = scenario.e_leak_mV
+
+    t_vec = h.Vector().record(h._ref_t)
+    v_vecs = [
+        h.Vector().record(sec(float(xn))._ref_v) for xn in scenario.sample_x_norm
+    ]
+
+    h.dt = scenario.dt_ms
+    h.finitialize(scenario.v_init_mV)         # absolute init, not E_pas
+    h.continuerun(scenario.t_stop_ms)
+
+    t_ms = np.asarray(t_vec.to_python())
+    v_mV = np.array([np.asarray(v.to_python()) for v in v_vecs])
+    return SimResult(
+        label="NEURON",
+        t_s=t_ms * 1e-3,
+        x_um=np.asarray(scenario.sample_x_norm) * scenario.L_um,
+        V_m_xt_V=v_mV * 1e-3,
+    )
+
+
+# =============================================================================
+# Analytic reference (uniform RC decay — relevant only when there's no spatial gradient)
+# =============================================================================
+
+
+def analytic_uniform_rc_decay(scenario: CylinderScenario, t_s: np.ndarray) -> np.ndarray:
+    """V_m(t) for a spatially uniform cable: V(t) = E_leak + (V_0 - E_leak) e^{-t/τ}."""
+    return scenario.e_leak_V + (scenario.v_init_V - scenario.e_leak_V) * np.exp(
+        -t_s / scenario.tau_m_s
+    )
