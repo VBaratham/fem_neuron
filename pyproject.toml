@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fem_neuron"
+version = "0.0.1"
+description = "Drop-in NEURON replacement using a 3D finite-element EMI model."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "fem_neuron contributors" }]
+license = { text = "MIT" }
+dependencies = [
+    "numpy",
+    "scipy",
+    # FEniCSx (dolfinx) is typically installed via conda-forge or apt, not pip.
+    # Listed here for reference; see README for environment setup.
+    # "fenics-dolfinx",
+    # "gmsh",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+]
+neuron-compare = [
+    # For validation against NEURON itself.
+    "neuron",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

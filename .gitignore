@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+.env
+.coverage
+htmlcov/
+build/
+dist/
+*.xdmf
+*.h5
+*.vtu
+*.pvd
+*.msh
+.DS_Store
+.idea/
+.vscode/
+
+# Evaluation clones — not yet a vendoring decision. Real vendored deps will
+# live in third_party/<dep_name>/ (without the _eval suffix) and be committed.
+third_party/*_eval/
