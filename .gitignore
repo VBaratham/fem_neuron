@@ -21,3 +21,8 @@ dist/
 # Evaluation clones — not yet a vendoring decision. Real vendored deps will
 # live in third_party/<dep_name>/ (without the _eval suffix) and be committed.
 third_party/*_eval/
+
+# FFCx JIT cache (FEniCSx compiles UFL forms to C and stashes them here).
+.cache/
+# cgx default output (XDMFs of solver state, plots).
+output/
