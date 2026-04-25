@@ -48,7 +48,11 @@ Adjacent (NOT EMI):
 - **BMTK ComsolMod** / **PyFibers** / **PNPy** — one-way coupling: precomputed FEM field → NEURON axons. Not self-consistent.
 - **NEURON `rxd.extracellular`** — coarse-grained reaction-diffusion grid, macroscopic.
 
-**Architectural decision (2026-04-25):** Build on existing solvers + meshers rather than reimplement. Primary candidate: **`hherlyng/knp-emi-cgx`** (FEniCSx, KNP-EMI, CG). Secondary: **`Alpha_Mesh_Swc`** for SWC → tet mesh. Strategy: vendor (copy into `third_party/`) or fork rather than depend on as upstream packages, since both are research code and we'll likely need to modify. Reassess after M3.
+**Architectural decisions (2026-04-25, after dependency evaluation — see `docs/dependencies_eval.md`):**
+
+- **`knp-emi-cgx` is MIT-licensed and architecturally clean.** Vendor it under `src/fem_neuron/_vendor/cgx/`. Its `IonicModel._eval(ion_idx)` ABC is the exact seam we need to plug in NEURON-style mechanisms (we'll write `class NeuronMechanismModel(IonicModel)` to wrap NMODL). It supports multi-cell out of the box and ships both Forward Euler and Rush–Larsen ODE integration. Mesh tag convention is `1=ICS, 2=ECS, 3=outer, 4=membrane` and we standardize on this everywhere.
+- **`Alpha_Mesh_Swc` is GPL-3.0** — *cannot* be vendored into a permissive library. Depend on it as an external CLI tool, shell out from a thin `fem_neuron.mesh.swc_to_msh` wrapper. Output is cell-interior PLY only; we add the ECS bounding box and physical-group tags via `gmsh`-python on top. M1 (cylinder) doesn't need AMS — straight gmsh-python is enough. AMS only kicks in for branched SWC at M4.
+- **Open blocker: `multiphenicsx` × `dolfinx 0.10`.** cgx uses `multiphenicsx.fem.DofMapRestriction`; its 0.4.dev1 nanobind binding rejects ndarray/list `restriction` args on dolfinx 0.10. Resolution path TBD (see task #12).
 
 ## Validation hierarchy
 
@@ -107,3 +111,6 @@ Tracked here so we don't lose them:
 - **2026-04-25** — Research agent confirmed no existing project covers this scope. Identified existing building blocks (Benedusi CutFEM EMI, Alpha_Mesh_Swc) we should evaluate before reimplementing. Refined validation hierarchy from 5 tiers to 9 (tiers 0–8) using EMI literature as guide.
 - **2026-04-25** — Project scaffolding (M0) and FEniCSx environment (task #2) complete. Smoke tests pass including a real Poisson solve in dolfinx 0.10.
 - **2026-04-25** — Physics model upgraded EMI → KNP-EMI per user preference; needed anyway for Ca-dependent channels and dense-MEA extracellular fidelity. Solver strategy: build on `hherlyng/knp-emi-cgx` and `Alpha_Mesh_Swc`.
+- **2026-04-25** — Repo pushed to https://github.com/VBaratham/fem_neuron (private). Monthly literature-watch routine scheduled (1st of every month at 08 UTC, Sonnet 4.6) to append new findings to `docs/literature_watch.md`.
+- **2026-04-25** — Dependency evaluation complete (`docs/dependencies_eval.md`). cgx vendored decision; AMS depend-on (GPL); multiphenicsx blocker identified.
+- **2026-04-25** — multiphenicsx blocker resolved. Root cause: nanobind binding bug on Python 3.12+ (reproduces on both 0.3.9 and 0.4.dev1). Fix: project env `fem_neuron-env` runs Python 3.11 + dolfinx 0.9 + multiphenicsx 0.3.9. All 8 tests pass. Now unblocked for M1.

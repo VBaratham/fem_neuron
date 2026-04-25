@@ -48,11 +48,7 @@ def test_fem_stack_trivial_poisson():
     bc = dolfinx.fem.dirichletbc(PETSc.ScalarType(0.0), boundary_dofs, V)
 
     problem = dolfinx.fem.petsc.LinearProblem(
-        a,
-        L,
-        bcs=[bc],
-        petsc_options={"ksp_type": "preonly", "pc_type": "lu"},
-        petsc_options_prefix="fem_neuron_smoke_",
+        a, L, bcs=[bc], petsc_options={"ksp_type": "preonly", "pc_type": "lu"}
     )
     uh = problem.solve()
     u_max = float(np.max(uh.x.array))
