@@ -103,6 +103,58 @@ class _PasMech:
         self._section._pas_e = float(val)
 
 
+class _HhMech:
+    """Per-segment view onto a Hodgkin-Huxley mechanism's parameters.
+
+    M3 minimal: accepts the standard NEURON hh attribute names but uses
+    cgx's HH defaults at run time. Setting non-default conductances or
+    reversal potentials is not honored yet.
+    """
+
+    def __init__(self, section: "_Section"):
+        self._section = section
+
+    # NEURON's hh has gnabar (S/cm²), gkbar (S/cm²), gl (S/cm²),
+    # ena, ek, el (mV). We accept reads/writes but currently don't
+    # propagate non-default values — cgx's HH uses its built-in defaults.
+    @property
+    def gnabar(self) -> float:
+        return self._section._hh.get("gnabar", 0.12)
+    @gnabar.setter
+    def gnabar(self, v: float):
+        self._section._hh["gnabar"] = float(v)
+    @property
+    def gkbar(self) -> float:
+        return self._section._hh.get("gkbar", 0.036)
+    @gkbar.setter
+    def gkbar(self, v: float):
+        self._section._hh["gkbar"] = float(v)
+    @property
+    def gl(self) -> float:
+        return self._section._hh.get("gl", 0.0003)
+    @gl.setter
+    def gl(self, v: float):
+        self._section._hh["gl"] = float(v)
+    @property
+    def ena(self) -> float:
+        return self._section._hh.get("ena", 50.0)
+    @ena.setter
+    def ena(self, v: float):
+        self._section._hh["ena"] = float(v)
+    @property
+    def ek(self) -> float:
+        return self._section._hh.get("ek", -77.0)
+    @ek.setter
+    def ek(self, v: float):
+        self._section._hh["ek"] = float(v)
+    @property
+    def el(self) -> float:
+        return self._section._hh.get("el", -54.3)
+    @el.setter
+    def el(self, v: float):
+        self._section._hh["el"] = float(v)
+
+
 # =============================================================================
 # Segment — sec(x)
 # =============================================================================
@@ -128,6 +180,36 @@ class _Segment:
             )
         return _PasMech(self._section)
 
+    @property
+    def hh(self) -> _HhMech:
+        if "hh" not in self._section._mechanisms:
+            raise AttributeError(
+                "section has no 'hh' mechanism — call sec.insert('hh') first"
+            )
+        return _HhMech(self._section)
+
+    @property
+    def ena(self) -> float:
+        if "hh" in self._section._mechanisms:
+            return self._section._hh.get("ena", 50.0)
+        raise AttributeError("seg.ena requires hh inserted")
+    @ena.setter
+    def ena(self, v: float):
+        if "hh" not in self._section._mechanisms:
+            raise AttributeError("seg.ena requires hh inserted")
+        self._section._hh["ena"] = float(v)
+
+    @property
+    def ek(self) -> float:
+        if "hh" in self._section._mechanisms:
+            return self._section._hh.get("ek", -77.0)
+        raise AttributeError("seg.ek requires hh inserted")
+    @ek.setter
+    def ek(self, v: float):
+        if "hh" not in self._section._mechanisms:
+            raise AttributeError("seg.ek requires hh inserted")
+        self._section._hh["ek"] = float(v)
+
 
 # =============================================================================
 # Section
@@ -149,12 +231,13 @@ class _Section:
         self._mechanisms: set[str] = set()
         self._pas_g: float = 0.001     # S/cm²
         self._pas_e: float = -65.0     # mV
+        self._hh: dict = {}            # hh-mech params; reads see NEURON defaults
 
     def insert(self, mech_name: str):
-        if mech_name != "pas":
+        if mech_name not in ("pas", "hh"):
             raise NotImplementedError(
-                f"sec.insert({mech_name!r}) — only 'pas' is supported in M2. "
-                f"HH and other channels land in M3+. See PROJECT_PLAN.md."
+                f"sec.insert({mech_name!r}) — only 'pas' (M2) and 'hh' (M3) "
+                f"are supported. See PROJECT_PLAN.md for the milestone schedule."
             )
         self._mechanisms.add(mech_name)
         return None
@@ -288,11 +371,18 @@ class _HFacade:
                 f"Branched topology lands in M4."
             )
         sec = self._sections[0]
-        if "pas" not in sec._mechanisms:
+        if not sec._mechanisms:
             raise NotImplementedError(
-                "Only the 'pas' mechanism is supported in M2; insert it on your section "
-                "before calling continuerun."
+                "Insert at least one mechanism on your section before calling continuerun. "
+                "Currently supported: 'pas' (M2), 'hh' (M3)."
             )
+        if not sec._mechanisms.issubset({"pas", "hh"}):
+            unknown = sec._mechanisms - {"pas", "hh"}
+            raise NotImplementedError(f"Unsupported mechanisms: {unknown}")
+        # Single-mechanism only for now
+        if len(sec._mechanisms) > 1:
+            raise NotImplementedError("Mixing pas + hh on the same section not yet supported.")
+        mechanism = "passive" if "pas" in sec._mechanisms else "hh"
 
         # IClamp aggregation
         if len(self._iclamps) > 1:
@@ -313,7 +403,7 @@ class _HFacade:
         # NEURON's `pas.g` is in S/cm² → R_m in Ω·cm² is 1/g
         Rm_ohm_cm2 = 1.0 / sec._pas_g if sec._pas_g > 0 else float("inf")
 
-        scenario = CylinderScenario(
+        scenario_kwargs = dict(
             L_um=sec.L,
             diam_um=sec.diam,
             Ra_ohm_cm=sec.Ra,
@@ -326,9 +416,11 @@ class _HFacade:
             sample_x_norm=sample_x_norm,
             I_inj_nA=iclamp.amp if iclamp else 0.0,
             inj_x_norm=iclamp._segment.x if iclamp else 0.0,
-            inj_extent_norm=0.10,  # M2 hardcoded; matches our M1 default
-            direct_solver=False,   # iterative by default — much faster
+            inj_extent_norm=0.10,
+            direct_solver=False,
+            mechanism=mechanism,
         )
+        scenario = CylinderScenario(**scenario_kwargs)
 
         with tempfile.TemporaryDirectory(prefix="fem_neuron_h_") as tmp:
             result = run_fem(scenario, work_dir=Path(tmp))

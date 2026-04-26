@@ -16,11 +16,14 @@ This is a research-quality replacement for V_e accuracy, not a production-speed 
 
 ## Status
 
-**Early development — M2.** Single passive cylinder works end-to-end; matches analytic cable theory (V_m relaxation) and NEURON to within expected 3D-vs-cable physics differences. See [PROJECT_PLAN.md](./PROJECT_PLAN.md#progress-log) for the milestone tracker.
+**Early development — M3 done.**
+- M1: Single passive cylinder matches analytic cable theory and NEURON within expected 3D-vs-cable physics differences (residual ~6 mV gap explained by KNP-EMI ion dynamics; not a bug).
+- M2: `from fem_neuron import h` shim drives the FEM stack through the NEURON Python API. Acceptance test confirms the shim produces *identical* V_m to the direct API (exact match).
+- M3: HH single-compartment action potential matches NEURON to ~2-3 mV on peaks and AHPs.
 
-The drop-in promise is real long-term but partial today. Currently supported NEURON-style API: single `h.Section()`, `pas` mechanism, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
+Currently supported NEURON-style API: single `h.Section()`, `pas` and `hh` mechanisms, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
 
-The roadmap: HH at M3, branched morphology + SWC ingest + `Import3d_*` HOC wrappers at M4, arbitrary `.mod` files at M6, full HOC-based models drop-in at M6.5, synapses at M7, BBP cell validation at M8. See [PROJECT_PLAN.md](./PROJECT_PLAN.md#milestones) for full milestone descriptions and what's explicitly *not* planned.
+The roadmap: branched morphology + SWC ingest + `Import3d_*` HOC wrappers at M4, arbitrary `.mod` files at M6, full HOC-based models drop-in at M6.5, synapses at M7, BBP cell validation at M8. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) for full milestone descriptions, the progress log, and what's explicitly *not* planned.
 
 ## Install
 
@@ -42,30 +45,28 @@ conda run -n fem_neuron-env pip install -e ".[dev]"
 
 ## Hello world
 
-A NEURON-style passive cable simulation, run on FEM:
+NEURON-style HH action potential, run on FEM:
 
 ```python
 from fem_neuron import h
 
-sec = h.Section(name="cyl")
-sec.L = 1000.0; sec.diam = 10.0
+sec = h.Section(name="soma")
+sec.L = 20.0; sec.diam = 20.0
 sec.Ra = 100.0; sec.cm = 1.0
-sec.insert("pas")
-for seg in sec:
-    seg.pas.g = 1e-4; seg.pas.e = -70.0
+sec.insert("hh")
 
-clamp = h.IClamp(sec(0.0))
-clamp.delay = 0.0; clamp.dur = 60.0; clamp.amp = 0.5
+clamp = h.IClamp(sec(0.5))
+clamp.delay = 0.0; clamp.dur = 20.0; clamp.amp = 0.5
 
 v_vec = h.Vector().record(sec(0.5)._ref_v)
 t_vec = h.Vector().record(h._ref_t)
 
-h.dt = 0.5
-h.finitialize(-70.0)
-h.continuerun(60.0)
+h.dt = 0.025
+h.finitialize(-65.0)
+h.continuerun(20.0)
 ```
 
-For a full FEM-vs-NEURON comparison driver with plotting, see `examples/m1_cable_compare.py`.
+For full FEM-vs-NEURON comparison drivers, see `examples/m1_cable_compare.py` (passive) and `examples/m3_hh_single_compartment.py` (HH).
 
 ## How fast is it?
 
