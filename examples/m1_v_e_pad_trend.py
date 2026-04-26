@@ -21,6 +21,7 @@ import numpy as np
 from fem_neuron._validation import (
     CylinderScenario,
     fem_passive_imem_from_vm,
+    cgx_sigma_e_S_per_m,
     line_source_potential,
     run_fem,
     run_neuron,
@@ -67,7 +68,7 @@ def main():
     # LSA on NEURON i_membrane (independent of pad — represents infinite-medium reference)
     V_e_lsa_neuron = line_source_potential(
         probes, neu_imem.p1_um, neu_imem.p2_um, neu_imem.imem_st,
-        sigma_S_per_m=0.3, r_min_um=1.0,
+        sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
     )
     # final-time value at each probe
     V_e_lsa_neuron_final_uV = V_e_lsa_neuron[:, -1] * 1e6
@@ -99,7 +100,7 @@ def main():
         )
         V_e_lsa_fem = line_source_potential(
             probes, fem_imem.p1_um, fem_imem.p2_um, fem_imem.imem_st,
-            sigma_S_per_m=0.3, r_min_um=1.0,
+            sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
         )[:, -1] * 1e6
         v_m_inj = fem.V_m_xt_V[0, -1] * 1e3
         rows.append((pad, n_lateral, v_m_inj, V_e_fem.copy(),

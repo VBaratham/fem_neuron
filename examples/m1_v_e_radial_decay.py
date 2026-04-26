@@ -24,6 +24,7 @@ import numpy as np
 from fem_neuron._validation import (
     CylinderScenario,
     fem_passive_imem_from_vm,
+    cgx_sigma_e_S_per_m,
     line_source_potential,
     run_fem,
     run_neuron,
@@ -62,7 +63,7 @@ def main():
     V_e_fem_direct_uV = fem.extra["V_e_probe_xt_V"][:, -1] * 1e6        # final time
     V_e_lsa_neuron_uV = line_source_potential(
         probes_arr, neu_imem.p1_um, neu_imem.p2_um, neu_imem.imem_st,
-        sigma_S_per_m=0.3, r_min_um=1.0,
+        sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
     )[:, -1] * 1e6
 
     fem_imem = fem_passive_imem_from_vm(
@@ -75,7 +76,7 @@ def main():
     )
     V_e_lsa_fem_uV = line_source_potential(
         probes_arr, fem_imem.p1_um, fem_imem.p2_um, fem_imem.imem_st,
-        sigma_S_per_m=0.3, r_min_um=1.0,
+        sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
     )[:, -1] * 1e6
 
     print()

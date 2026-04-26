@@ -103,6 +103,7 @@ def run_v_e_comparison(fig_dir: Path):
     """
     from fem_neuron._validation import (
         CylinderScenario,
+        cgx_sigma_e_S_per_m,
         line_source_potential,
         run_fem,
         run_neuron,
@@ -142,7 +143,7 @@ def run_v_e_comparison(fig_dir: Path):
     neu_imem = neu_res.extra["imem_recording"]
     V_e_lsa_neuron_PT = line_source_potential(
         probes, neu_imem.p1_um, neu_imem.p2_um, neu_imem.imem_st,
-        sigma_S_per_m=0.3, r_min_um=1.0,
+        sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
     )
     V_e_lsa_resamp = np.zeros((n_probes, len(t_ms)))
     for p in range(n_probes):

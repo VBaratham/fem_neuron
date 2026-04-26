@@ -26,6 +26,7 @@ from fem_neuron._validation import (
     analytic_iclamp_steady_state_mV,
     analytic_uniform_rc_decay,
     fem_passive_imem_from_vm,
+    cgx_sigma_e_S_per_m,
     line_source_potential,
     plot_spatial,
     plot_temporal,
@@ -133,7 +134,7 @@ def _plot_v_e_lsa_comparison(scenario, fem_res, neu_res, fig_dir: Path, label: s
     neu_imem = neu_res.extra["imem_recording"]
     V_e_lsa_neuron_PT = line_source_potential(
         probes, neu_imem.p1_um, neu_imem.p2_um, neu_imem.imem_st,
-        sigma_S_per_m=0.3, r_min_um=1.0,
+        sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
     )
     # NEURON's t grid may differ from FEM's; resample LSA traces to FEM t.
     V_e_lsa_neuron_resamp = np.zeros((n_probes, len(t_ms)))
@@ -157,7 +158,7 @@ def _plot_v_e_lsa_comparison(scenario, fem_res, neu_res, fig_dir: Path, label: s
         )
         V_e_lsa_femimem_PT = line_source_potential(
             probes, fem_imem.p1_um, fem_imem.p2_um, fem_imem.imem_st,
-            sigma_S_per_m=0.3, r_min_um=1.0,
+            sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
         )
 
     # Plot

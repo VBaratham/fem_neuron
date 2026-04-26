@@ -247,6 +247,41 @@ def fem_passive_imem_from_vm(
 
 
 # -----------------------------------------------------------------------------
+# σ_e helper — compute the Nernst-Einstein effective ECS conductivity that
+# cgx KNP-EMI uses internally.
+# -----------------------------------------------------------------------------
+
+
+def cgx_sigma_e_S_per_m(
+    *,
+    c_Na_e_mol_per_m3: float = 140.0,
+    c_K_e_mol_per_m3: float = 4.0,
+    c_Cl_e_mol_per_m3: float = 134.0,
+    D_Na: float = 1.33e-9,
+    D_K: float = 1.96e-9,
+    D_Cl: float = 2.03e-9,
+    T_K: float = 300.0,
+    F_C_per_mol: float = 96485.0,
+    R_J_per_mol_K: float = 8.314,
+) -> float:
+    """Effective ECS conductivity used by cgx KNP-EMI: σ_e = (F²/RT) Σ z²·D·c.
+
+    Defaults match cgx's hard-coded D values and the standard ECS concentrations
+    used in our M1 scenarios. For physiological brain ECS, ~1.74 S/m — about 6×
+    higher than the 0.3 S/m typically used for LSA in the LFP literature.
+    Use this to seed `line_source_potential(..., sigma_S_per_m=...)` when you
+    want LSA-vs-FEM comparisons to be apples-to-apples on conductivity.
+    """
+    coef = F_C_per_mol ** 2 / (R_J_per_mol_K * T_K)
+    sum_z2_D_c = (
+        D_Na * c_Na_e_mol_per_m3       # z=+1
+        + D_K * c_K_e_mol_per_m3       # z=+1
+        + D_Cl * c_Cl_e_mol_per_m3     # z=-1, z²=1
+    )
+    return coef * sum_z2_D_c
+
+
+# -----------------------------------------------------------------------------
 # Closed-form line-source kernel
 # -----------------------------------------------------------------------------
 

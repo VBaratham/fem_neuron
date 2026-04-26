@@ -25,6 +25,7 @@ from fem_neuron._validation.cylinder_compare import (
 from fem_neuron._validation.plotting import plot_spatial, plot_temporal
 from fem_neuron._validation.line_source import (
     SegmentImemRecording,
+    cgx_sigma_e_S_per_m,
     fem_passive_imem_from_vm,
     finalize_neuron_recording,
     line_source_potential,

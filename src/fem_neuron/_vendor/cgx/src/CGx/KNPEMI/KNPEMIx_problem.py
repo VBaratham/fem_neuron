@@ -647,8 +647,16 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         a -= dt * inner(J_phi_e, grad(vphi_e)) * dxe
 
         # Weak form - trace terms
+        # fem_neuron patch (2026-04-26): the second line originally read
+        # `phi_i(e_res) - phi_e(i_res)`, asymmetric vs the V_m
+        # convention used in lines 612, 617, and 650 (all use
+        # `phi_i(i_res) - phi_e(e_res)`). Empirically the swap produced
+        # identical numerics — multiphenicsx treats restricted-function
+        # side notation as cosmetic — but the symmetric form is more
+        # internally coherent and future-proof against UFL/multiphenicsx
+        # interpretation changes.
         a += i_sign * C_M/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS
-        a += e_sign * C_M/F * (phi_i(e_res) - phi_e(i_res)) * vphi_e(e_res) * dS
+        a += e_sign * C_M/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS
 
         for gamma_tag in self.gamma_tags:
             L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
