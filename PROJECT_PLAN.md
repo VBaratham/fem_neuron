@@ -94,7 +94,11 @@ Tiers 0–8:
 - **M4 — branched passive + SWC ingest.** SWC → branched mesh, multi-section topology, `Section.connect()`. Includes a **`fem_neuron.morphology.load_swc()`** Python API and **`Import3d_*` HOC-compatibility wrappers** (`h.Import3d_SWC_read`, `h.Import3d_GUI`, `h.Import3d_Neurolucida3`) that delegate to it — covers the most common HOC-based morphology-loading pattern in published Python-NEURON scripts.
 - **M4.5 — Performance pass (formerly part of M8).** Iterative solver (preconditioned CG/GMRES instead of MUMPS direct), MPI parallelism, body-fitted graded meshes. **Required before M5+** because realistic morphologies have 10M+ DOFs and the naive direct-solver approach scales as O(n^1.5) — an M5 sim with realistic Mainen+Sejnowski morphology would take ~5 days per run on a single core with our current setup. See "Performance parity with NEURON" entry under "Future work" for the cost analysis and stacked optimization roadmap.
 - **M5 — Mainen & Sejnowski.** More hand-ported channels (Na, K, Ca, KCa, ...), section-specific channel densities. Requires M4.5 perf work to be tractable.
-- **M6 — Arbitrary NMODL.** BlueBrain `nmodl` package → Python/UFL codegen for `BREAKPOINT` / `DERIVATIVE` / `KINETIC` blocks. Critical for "drop-in" — every published cell model ships custom .mod files. Coverage targets, in priority order:
+- **M6 — Arbitrary NMODL.** Critical for "drop-in" — every published cell model ships custom .mod files. NEURON itself doesn't expose a portable NMODL interface (its compiled mechanisms are tied to NEURON's runtime ABI), so we can't reuse NEURON for this. Two viable approaches; do a quick spike on each at M6 kickoff before committing:
+  - **BBP `nmodl` Python package** ([github.com/BlueBrain/nmodl](https://github.com/BlueBrain/nmodl)) — AST-level parser. Walk the AST, codegen Python or UFL targeting our `IonicModel` ABC. Independent of NEURON. The default plan.
+  - **Arbor's NMODL frontend** ([arbor-sim.org](https://arbor-sim.org)) — LLVM-JIT-based NMODL handler, BSD-licensed. More modern compilation pipeline; corner cases (POINTER, USEION coupling, KINETIC) already solved. May save months if their frontend is extractable.
+  
+  Coverage targets, in priority order:
   1. `DERIVATIVE` blocks with `solve method cnexp` (the bulk of HH-style channels).
   2. `BREAKPOINT` with conductance + reversal pattern (passive-like + simple voltage-dependent).
   3. `KINETIC` blocks (chemical reaction systems, e.g., Ca buffering / pumps).
