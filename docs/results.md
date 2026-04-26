@@ -7,6 +7,7 @@ What's been validated, what's still open. One section per validation script.
 - **M1 (passive cylinder)**: FEM stack works end-to-end. Relaxation case agrees with cable equation + NEURON to within tiny numerical residual. IClamp case has a persistent ~6 mV systematic V_m gap vs NEURON's cable solution. We ran six diagnostic scripts to chase the gap; none of the hypotheses we *tested* explained it. Best remaining guess: real KNP-EMI vs cable physics. **Open question — we have not positively identified the cause; we've ruled out a list of candidates.**
 - **M2 (h shim)**: drives the FEM stack from a NEURON-style API. Acceptance test confirms 0.000 mV difference between shim-driven and direct-driven simulations of the same scenario.
 - **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset is consistent with the unresolved M1 input-resistance gap.
+- **V_e via line-source approximation (LSA)**: M1 and M3 now extract V_e at probe positions in the ECS and overlay three curves: FEM-direct (the 3D Laplace solve), LSA on NEURON's per-segment i_membrane, and LSA on FEM-derived per-segment i_membrane. The decomposition lets us separate "different membrane currents" from "LSA's infinite-medium assumption" as sources of V_e error. Headline figure pending the longer M1 run with the larger ECS pad.
 
 ## M1: passive cylinder
 

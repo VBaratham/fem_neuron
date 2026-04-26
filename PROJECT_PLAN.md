@@ -14,7 +14,7 @@ h.continuerun(50)
 
 ## Motivation
 
-The primary scientific motivation is **realistic simulation of extracellular potentials**. NEURON's cable equation gives intracellular V(x,t) along a 1D tree, and tools like [LFPy](https://github.com/LFPy/LFPy) reconstruct extracellular potential post-hoc using line-source / point-source approximations. That approach is fine for far-field LFP but breaks down close to the membrane (e.g. for nearby microelectrode arrays or detailed local field models). A 3D FEM treatment of the full EMI (Extracellular/Membrane/Intracellular) system gives us a self-consistent intra- and extracellular potential everywhere in the volume.
+The primary scientific motivation is **realistic simulation of extracellular potentials**. NEURON's cable equation gives intracellular V(x,t) along a 1D tree, and the standard practice for V_e is the **line-source approximation (LSA)**: treat each compartment's transmembrane current as a uniform line source in an infinite homogeneous medium and integrate analytically. That approach is fine for far-field LFP but breaks down close to the membrane (e.g. for nearby microelectrode arrays or detailed local field models). A 3D FEM treatment of the full EMI (Extracellular/Membrane/Intracellular) system gives us a self-consistent intra- and extracellular potential everywhere in the volume.
 
 ## Architectural decisions (initial — revisit as we learn)
 
@@ -35,7 +35,7 @@ A research pass found no project matching the spec (`from fem_neuron import h` s
 - **`MiroK/nEuronMI`** — FEM EMI simulator (legacy FEniCS), parametric/idealized geometries only, no SWC, no NEURON API. Ancestor of Buccino et al. 2019 *J. Neural Engineering* probe-effect paper.
 - **`scientificcomputing/EMIx`** — meta-repo of four EMI solver implementations:
   - `pietrobe/EMIx` — pure EMI, legacy FEniCS
-  - `hherlyng/knp-emi-cgx` — KNP-EMI in FEniCSx; **our chosen physics core**. Recent application: Herlyng, Causemann, Einevoll, Ellingsrud, Halnes, Rognes (2025), *Modeling and simulation of electrodiffusion in dense reconstructions of cerebral tissue*, [arXiv:2512.03224](https://arxiv.org/abs/2512.03224) — uses this codebase on dense EM reconstructions; coauthors include Einevoll (LFPy) and Halnes (extracellular electrodiffusion). Worth reading for applied conventions and mesh expectations.
+  - `hherlyng/knp-emi-cgx` — KNP-EMI in FEniCSx; **our chosen physics core**. Recent application: Herlyng, Causemann, Einevoll, Ellingsrud, Halnes, Rognes (2025), *Modeling and simulation of electrodiffusion in dense reconstructions of cerebral tissue*, [arXiv:2512.03224](https://arxiv.org/abs/2512.03224) — uses this codebase on dense EM reconstructions. Worth reading for applied conventions and mesh expectations.
   - `adajel/KNP-EMI-DG` — DG, legacy FEniCS
   - Benedusi CutFEM (arXiv 2306.03001) — pure EMI, FEniCSx, recent — **most likely fit for our solver core**
 - **`scientificcomputing/emimesh`** — meshing tool, but consumes EM segmentations, not SWC.
@@ -44,7 +44,7 @@ A research pass found no project matching the spec (`from fem_neuron import h` s
 - **Tveito/Mardal/Rognes 2021 textbook** — *Modeling Excitable Tissue: The EMI Framework* — canonical reference; chapter on neural EMI.
 
 Adjacent (NOT EMI):
-- **LFPy** — wraps NEURON, computes V_e via line-source approximation. The standard tool we're trying to improve on for near-membrane V_e accuracy.
+- **Line-source approximation (LSA)** — postprocesses NEURON output to estimate V_e by integrating per-segment transmembrane currents as line sources in an infinite homogeneous medium. The standard practice we're trying to improve on for near-membrane V_e accuracy. We compute LSA in-house (`_validation/line_source.py`, ~30 lines of numpy).
 - **BMTK ComsolMod** / **PyFibers** / **PNPy** — one-way coupling: precomputed FEM field → NEURON axons. Not self-consistent.
 - **NEURON `rxd.extracellular`** — coarse-grained reaction-diffusion grid, macroscopic.
 
@@ -59,29 +59,29 @@ Adjacent (NOT EMI):
 Every tier compares **two axes**:
 
 1. **V_m vs. NEURON (or analytic where available)** — confirms the FEM reproduces the cable solution where the cable equation is accurate.
-2. **V_e vs. LFPy** — at every tier where the simulation has a non-trivial extracellular field, we compute LFPy's line-source V_e from the equivalent NEURON simulation at standard MEA-like recording positions and compare to our FEM-derived V_e. This is the whole scientific point of the project: the gap between FEM-V_e and LFPy-V_e is the error LFPy is making, and we want to characterize it across the model-complexity hierarchy.
+2. **V_e vs. LSA** — at every tier where the simulation has a non-trivial extracellular field, we apply the line-source approximation (LSA) to per-segment transmembrane currents from the NEURON run and compare against our FEM-derived V_e at the same probe positions. We also apply LSA to FEM-derived per-segment currents as a third curve, so the FEM-vs-LSA gap can be decomposed into (a) different membrane currents and (b) the LSA's infinite-homogeneous-medium assumption. This is the whole scientific point of the project: the gap between FEM-V_e and LSA-V_e is the error LSA is making, and we want to characterize it across the model-complexity hierarchy.
 
 Tiers 0–8:
 
-| Tier | Test | V_m baseline | V_e baseline (LFPy) | Notes |
+| Tier | Test | V_m baseline | V_e baseline (LSA) | Notes |
 | --- | --- | --- | --- | --- |
-| 0 | Passive cylinder, single segment, current step | analytic cable + NEURON | LFPy on equivalent NEURON sim | sanity check; FEM and LFPy should agree closely in the far-field |
-| 1 | Passive cylinder, spatially extended | analytic Rall + NEURON | LFPy | first chance to see near-membrane V_e divergence between FEM and line-source |
-| 2 | Single-compartment HH (sphere) | NEURON | LFPy | spike-driven V_e — LFPy point/line-source assumption is borderline for a sphere |
-| 3 | Branched passive Y-junction | analytic Rall + NEURON | LFPy | current-division effects on V_e at branchpoints |
-| 4 | Branched HH | NEURON | LFPy | propagation effects on V_e |
-| 5 | **Mainen & Sejnowski 1996** L5 reconstruction (Na/K/Ca/Ih) | NEURON | LFPy | first realistic morphology + active channels |
-| 6 | **Hay et al. 2011** L5 PC (BBP-style channels) | NEURON | LFPy | dendritic Ca spikes, BAC firing, EAP shape |
-| 7 | **Blue Brain L5 PC** from BBP portal | NEURON via BluePyOpt | LFPy | full firing repertoire |
-| 8 | Two-cell ephaptic / probe-coupled | nEuronMI / Buccino 2019 | LFPy (with and without explicit probe geometry) | V_e at MEA electrodes; LFPy *cannot* see the probe — this is where line-source breaks |
+| 0 | Passive cylinder, single segment, current step | analytic cable + NEURON | LSA on equivalent NEURON sim | sanity check; FEM and LSA should agree closely in the far-field |
+| 1 | Passive cylinder, spatially extended | analytic Rall + NEURON | LSA | first chance to see near-membrane V_e divergence between FEM and line-source |
+| 2 | Single-compartment HH (sphere) | NEURON | LSA | spike-driven V_e — point/line-source assumption is borderline for a sphere |
+| 3 | Branched passive Y-junction | analytic Rall + NEURON | LSA | current-division effects on V_e at branchpoints |
+| 4 | Branched HH | NEURON | LSA | propagation effects on V_e |
+| 5 | **Mainen & Sejnowski 1996** L5 reconstruction (Na/K/Ca/Ih) | NEURON | LSA | first realistic morphology + active channels |
+| 6 | **Hay et al. 2011** L5 PC (BBP-style channels) | NEURON | LSA | dendritic Ca spikes, BAC firing, EAP shape |
+| 7 | **Blue Brain L5 PC** from BBP portal | NEURON via BluePyOpt | LSA | full firing repertoire |
+| 8 | Two-cell ephaptic / probe-coupled | nEuronMI / Buccino 2019 | LSA (which cannot see probe geometry) | V_e at MEA electrodes; LSA *cannot* see the probe — this is where the approximation breaks |
 
 **Quantitative metrics** (standard in the EMI/LFP literature, e.g. Buccino 2019, Jæger 2026):
 - V_m(t) RMSE at soma and distal dendrite, per tier
-- **V_e RMSE between FEM and LFPy** at standard MEA electrode positions, per tier — the headline plot
+- **V_e RMSE between FEM and LSA** at standard MEA electrode positions, per tier — the headline plot
 - Spike-time precision (jitter, Δt of first spike)
 - Conduction velocity along axon
 - EAP waveform cosine similarity, peak-amplitude ratio, MEA footprint spread (tier 5+)
-- Where FEM ≠ LFPy: characterize *why* (near-field vs. far-field, soma vs. dendrite, with/without probe geometry, etc.)
+- Where FEM ≠ LSA: characterize *why* (near-field vs. far-field, soma vs. dendrite, with/without probe geometry, etc.)
 
 ## Milestones
 
@@ -132,7 +132,7 @@ Tracked here so we don't lose them:
   **Realistic scope, given that ceiling:**
   - Single-cell EMI with detailed morphology: minutes to hours per run on a workstation. Tractable.
   - Multi-cell EMI (10s of cells): hours to days on an HPC cluster. Bleeding edge — published examples (Jæger et al. 2025) do this with extreme effort.
-  - Network simulation (1000s of cells): not realistic with full 3D EMI today; that's NEURON+LFPy territory, and likely will be for years.
+  - Network simulation (1000s of cells): not realistic with full 3D EMI today; that's NEURON-plus-LSA territory, and likely will be for years.
 
   **Optimizations available** (rough order-of-magnitude available, stackable):
   - **Iterative solver instead of MUMPS direct.** cgx supports this; we hardcode `direct: True` for the M1 demo. MUMPS scales as ~O(n^1.5) for sparse 3D and hits a wall around ~5M DOFs; preconditioned CG/GMRES with a good preconditioner scales ~O(n) and goes to billions. ~3–10× speedup at our scale, much more at larger scale.
@@ -145,8 +145,8 @@ Tracked here so we don't lose them:
 
 - **Realistic workflow we're designing for, in light of the above:**
   1. Use FEM for ground-truth simulations of small benchmark scenarios where V_e accuracy matters (near-field MEA, ephaptic coupling, dense morphologies).
-  2. Compare against LFPy at every milestone — that's the headline diagnostic in our validation hierarchy.
-  3. Use FEM to *calibrate* faster approximations (LFPy line-source, custom hybrid schemes) for production-scale simulations.
+  2. Compare against the line-source approximation (LSA) at every milestone — that's the headline diagnostic in our validation hierarchy.
+  3. Use FEM to *calibrate* faster approximations (LSA, custom hybrid schemes) for production-scale simulations.
   4. Don't try to run FEM on 10,000-cell networks; accept that as outside scope.
 
 ## Progress log

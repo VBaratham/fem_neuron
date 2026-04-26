@@ -23,6 +23,13 @@ from fem_neuron._validation.cylinder_compare import (
     run_neuron,
 )
 from fem_neuron._validation.plotting import plot_spatial, plot_temporal
+from fem_neuron._validation.line_source import (
+    SegmentImemRecording,
+    fem_passive_imem_from_vm,
+    finalize_neuron_recording,
+    line_source_potential,
+    record_neuron_segment_imem,
+)
 
 __all__ = [
     "space_constant_um",
@@ -31,9 +38,15 @@ __all__ = [
     "tau_m_ms",
     "CylinderScenario",
     "SimResult",
+    "analytic_iclamp_steady_state_mV",
     "analytic_uniform_rc_decay",
     "run_fem",
     "run_neuron",
     "plot_spatial",
     "plot_temporal",
+    "SegmentImemRecording",
+    "line_source_potential",
+    "record_neuron_segment_imem",
+    "finalize_neuron_recording",
+    "fem_passive_imem_from_vm",
 ]

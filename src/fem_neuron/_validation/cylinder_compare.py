@@ -80,6 +80,13 @@ class CylinderScenario:
     # M2 is passive only; M3 onwards adds hh.
     mechanism: str = "passive"
 
+    # Extracellular V_e probe positions (µm), in the simulation frame:
+    # the cylinder is centered at (0, 0, 0) with axis along z, spanning
+    # [-L/2, +L/2]. Probes outside the ECS bounding box (-Bx..+Bx etc.,
+    # where Bx = radius + ecs_pad) will land on the nearest in-mesh DOF.
+    # Used for FEM-vs-LFPy V_e comparison.
+    probe_positions_um: tuple[tuple[float, float, float], ...] = ()
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -278,26 +285,40 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         radius_um=scenario.radius_um,
     )
 
+    # Optional V_e probe locations (3D positions in ECS, for LFPy comparison)
+    probe_dofs: np.ndarray | None = None
+    probe_xyz_actual_um: np.ndarray | None = None
+    if scenario.probe_positions_um:
+        probe_xyz_um = np.asarray(scenario.probe_positions_um, dtype=np.float64)
+        probe_dofs, probe_xyz_actual_um = _locate_ecs_dofs_at_probes(
+            problem, probe_xyz_um
+        )
+
     # Custom solver loop with per-step recording
-    recorder = _PhiMRecorder(problem, sample_dofs, n_steps)
+    recorder = _PhiMRecorder(problem, sample_dofs, n_steps, probe_dofs=probe_dofs)
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder
     )
     solver.solve()
 
+    extra = {
+        "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
+        "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+        "c_i_xt": recorder.c_i_xt.copy(),
+        "c_e_xt": recorder.c_e_xt.copy(),
+        "c_i_avg_kt": recorder.c_i_avg.copy(),  # shape (n_ions, n_t), mol/m³
+        "ion_names": list(recorder.ion_names),
+    }
+    if scenario.probe_positions_um:
+        extra["V_e_probe_xt_V"] = recorder.V_e_probe_xt_V.copy()
+        extra["probe_positions_um_requested"] = np.asarray(scenario.probe_positions_um)
+        extra["probe_positions_um_actual"] = probe_xyz_actual_um  # snapped-to-DOF locations
     return SimResult(
         label="FEM",
         t_s=recorder.t_s.copy(),
         x_um=scenario.sample_x_um.copy(),
         V_m_xt_V=recorder.v_m_xt_V.copy(),
-        extra={
-            "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
-            "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
-            "c_i_xt": recorder.c_i_xt.copy(),
-            "c_e_xt": recorder.c_e_xt.copy(),
-            "c_i_avg_kt": recorder.c_i_avg.copy(),  # shape (n_ions, n_t), mol/m³
-            "ion_names": list(recorder.ion_names),
-        },
+        extra=extra,
     )
 
 
@@ -350,6 +371,32 @@ def _locate_membrane_dofs_along_axis(
     return sample_dofs
 
 
+def _locate_ecs_dofs_at_probes(
+    problem,
+    probe_xyz_um: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find ECS phi_e DOFs nearest each (x,y,z) probe (microns).
+
+    Returns (probe_dofs, probe_xyz_actual_um) — the DOF index into
+    `problem.wh[1][N_ions].x.array` and the actual (snapped) position
+    of that DOF in microns, so callers can confirm the probe landed
+    in mesh.
+    """
+    phi_e_func = problem.wh[1][problem.N_ions]
+    fs = phi_e_func.function_space
+    dof_coords_m = fs.tabulate_dof_coordinates()  # in meters
+    probe_xyz_m = probe_xyz_um * 1e-6
+    n_probes = probe_xyz_um.shape[0]
+    dofs = np.zeros(n_probes, dtype=np.int32)
+    actual_um = np.zeros((n_probes, 3), dtype=np.float64)
+    for i in range(n_probes):
+        d2 = np.sum((dof_coords_m - probe_xyz_m[i]) ** 2, axis=1)
+        best = int(np.argmin(d2))
+        dofs[i] = best
+        actual_um[i] = dof_coords_m[best] * 1e6
+    return dofs, actual_um
+
+
 class _PhiMRecorder:
     """Stores phi_m_prev, phi_i, phi_e, plus per-ion ICS/ECS concentrations
     at sample_dofs each timestep.
@@ -359,16 +406,21 @@ class _PhiMRecorder:
     into concentration changes, vs flowing out through the membrane.
     """
 
-    def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int):
+    def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int,
+                 probe_dofs: np.ndarray | None = None):
         self.problem = problem
         self.sample_dofs = sample_dofs
+        self.probe_dofs = probe_dofs if probe_dofs is not None else np.zeros(0, dtype=np.int32)
         self.n_steps = n_steps
         n_x = len(sample_dofs)
+        n_p = len(self.probe_dofs)
         # +1 to include t=0 initial condition
         self.t_s = np.zeros(n_steps + 1, dtype=np.float64)
         self.v_m_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
         self.phi_i_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
         self.phi_e_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
+        # V_e at user-supplied 3D probes in the ECS (for LFPy comparison)
+        self.V_e_probe_xt_V = np.zeros((n_p, n_steps + 1), dtype=np.float64)
         # Per-ion concentrations (mol/m^3) at sample_dofs, ICS and ECS sides
         self.n_ions = problem.N_ions
         self.ion_names = [ion["name"] for ion in problem.ion_list]
@@ -402,6 +454,10 @@ class _PhiMRecorder:
         self.v_m_xt_V[:, self._step_idx] = p.phi_m_prev.x.array[self.sample_dofs]
         self.phi_i_xt_V[:, self._step_idx] = p.wh[0][p.N_ions].x.array[self.sample_dofs]
         self.phi_e_xt_V[:, self._step_idx] = p.wh[1][p.N_ions].x.array[self.sample_dofs]
+        if len(self.probe_dofs) > 0:
+            self.V_e_probe_xt_V[:, self._step_idx] = (
+                p.wh[1][p.N_ions].x.array[self.probe_dofs]
+            )
         for k in range(self.n_ions):
             self.c_i_xt[k, :, self._step_idx] = p.wh[0][k].x.array[self.sample_dofs]
             self.c_e_xt[k, :, self._step_idx] = p.wh[1][k].x.array[self.sample_dofs]
@@ -515,36 +571,22 @@ class _RecordingSolverKNPEMI:
 # =============================================================================
 
 
-def run_neuron(scenario: CylinderScenario) -> SimResult:
-    """Run the equivalent NEURON cable simulation."""
-    from fem_neuron._validation.neuron_ref import simulate_passive_cylinder_step
+def run_neuron(scenario: CylinderScenario, record_imem: bool = False) -> SimResult:
+    """Run the equivalent NEURON cable simulation.
 
-    res = simulate_passive_cylinder_step(
-        L_um=scenario.L_um,
-        d_um=scenario.diam_um,
-        Ra_ohm_cm=scenario.Ra_ohm_cm,
-        Rm_ohm_cm2=scenario.Rm_ohm_cm2,
-        Cm_uF_cm2=scenario.Cm_uF_cm2,
-        e_pas_mV=scenario.e_leak_mV,
-        nseg=101,
-        I0_nA=0.0,                                        # no injection for M1 relaxation case
-        t_inj_start_ms=0.0, t_inj_end_ms=0.0,
-        t_stop_ms=scenario.t_stop_ms,
-        dt_ms=scenario.dt_ms,
-        n_record_sites=len(scenario.sample_x_norm),
-    )
-    # neuron_ref returns V relative to E_pas in mV, with v_init = E_pas at the
-    # call. To compare directly with FEM we want absolute V_m. The current
-    # neuron_ref initializes h.finitialize(e_pas), so V starts at E_pas. To
-    # match FEM (V_init = -65 mV ≠ E_pas = -70 mV), we'd need finitialize at
-    # v_init. Hand-roll a parallel call that does that.
-    return _run_neuron_full_init(scenario)
+    If `record_imem=True`, also captures per-segment transmembrane current
+    (using NEURON's fast_imem) so the result can be fed through the line-
+    source approximation. The recording is returned in `result.extra["imem_recording"]`.
+    """
+    return _run_neuron_full_init(scenario, record_imem=record_imem)
 
 
-def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
+def _run_neuron_full_init(scenario: CylinderScenario, record_imem: bool = False) -> SimResult:
     """NEURON run that initializes V at v_init (not e_pas) and records V at sample positions.
 
     Optionally attaches an IClamp at `inj_x_norm` if `I_inj_nA != 0`.
+    With record_imem=True, also captures per-segment transmembrane current
+    via NEURON's fast_imem facility for downstream line-source V_e analysis.
     """
     from neuron import h
 
@@ -556,6 +598,11 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
     sec.nseg = 101
     sec.Ra = scenario.Ra_ohm_cm
     sec.cm = scenario.Cm_uF_cm2
+    # Place the cable along z from -L/2 to +L/2 so segment endpoints used
+    # for line-source V_e match the FEM mesh convention.
+    h.pt3dclear(sec=sec)
+    h.pt3dadd(0.0, 0.0, -scenario.L_um / 2.0, scenario.diam_um, sec=sec)
+    h.pt3dadd(0.0, 0.0, +scenario.L_um / 2.0, scenario.diam_um, sec=sec)
     if scenario.mechanism == "passive":
         sec.insert("pas")
         for seg in sec:
@@ -587,18 +634,29 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
         h.Vector().record(sec(float(xn))._ref_v) for xn in scenario.sample_x_norm
     ]
 
+    imem_rec = None
+    imem_handles = None
+    if record_imem:
+        from fem_neuron._validation.line_source import record_neuron_segment_imem
+        imem_rec, imem_handles = record_neuron_segment_imem([sec])
+
     h.dt = scenario.dt_ms
     h.finitialize(scenario.v_init_mV)         # absolute init, not E_pas
     h.continuerun(scenario.t_stop_ms)
 
     t_ms = np.asarray(t_vec.to_python())
     v_mV = np.array([np.asarray(v.to_python()) for v in v_vecs])
+    extra = {"iclamp_amp_nA": scenario.I_inj_nA, "iclamp_x_norm": scenario.inj_x_norm}
+    if record_imem:
+        from fem_neuron._validation.line_source import finalize_neuron_recording
+        extra["imem_recording"] = finalize_neuron_recording(imem_rec, imem_handles, t_vec)
+
     return SimResult(
         label="NEURON",
         t_s=t_ms * 1e-3,
         x_um=np.asarray(scenario.sample_x_norm) * scenario.L_um,
         V_m_xt_V=v_mV * 1e-3,
-        extra={"iclamp_amp_nA": scenario.I_inj_nA, "iclamp_x_norm": scenario.inj_x_norm},
+        extra=extra,
     )
 
 

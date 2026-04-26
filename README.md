@@ -1,6 +1,6 @@
 # fem_neuron
 
-**A drop-in NEURON replacement that solves a 3D finite-element EMI model for self-consistent intra- and extracellular potentials — without LFPy's line-source approximation.**
+**A drop-in NEURON replacement that solves a 3D finite-element EMI model for self-consistent intra- and extracellular potentials — without resorting to the line-source approximation.**
 
 ```python
 from fem_neuron import h   # only line that changes
@@ -8,7 +8,7 @@ from fem_neuron import h   # only line that changes
 
 ## Why
 
-NEURON's cable equation gives V_m along a 1D tree of cylinders. Tools like [LFPy](https://github.com/LFPy/LFPy) reconstruct extracellular potential post-hoc with line-source / point-source approximations. That's fine in the far field but breaks down close to the membrane — exactly where dense MEAs, near-field LFPs, and ephaptic coupling live.
+NEURON's cable equation gives V_m along a 1D tree of cylinders. The standard practice is to reconstruct extracellular potential post-hoc with the **line-source approximation** (LSA): each compartment's transmembrane current is treated as a uniform line source in an infinite homogeneous medium. That's fine in the far field but breaks down close to the membrane — exactly where dense MEAs, near-field LFPs, and ephaptic coupling live.
 
 `fem_neuron` solves the **full 3D Extracellular/Membrane/Intracellular (KNP-EMI) PDE system** on a mesh derived from cell morphology, giving physically self-consistent V_i and V_e everywhere in the volume. You write a normal NEURON Python script; the simulation runs on FEM under the hood.
 

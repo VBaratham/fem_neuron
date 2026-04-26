@@ -11,6 +11,12 @@ Setup:
 - Continuous depolarizing current (~0.5 nA) to trigger repetitive firing.
 - Compare V_m(t) at the center of the compartment.
 
+Also runs a parallel FEM scenario via the direct CylinderScenario API to
+extract V_e at probe positions in the ECS, plus a NEURON run with
+i_membrane recording, and compares FEM-direct V_e against LSA-on-NEURON-
+i_membrane V_e at the same probes. (FEM-derived i_membrane is not yet
+extracted for HH — that needs HH-specific code.)
+
 Note: cgx's HH uses Nernst potentials computed from concentrations
 (E_Na ≈ +64 mV, E_K ≈ -90 mV at default concentrations). We override
 NEURON's hh ena/ek to match for an apples-to-apples AP shape comparison.
@@ -18,6 +24,7 @@ NEURON's hh ena/ek to match for an apples-to-apples AP shape comparison.
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -90,6 +97,84 @@ def run_via_neuron() -> tuple[np.ndarray, np.ndarray]:
     return np.array(t_vec.to_python()), np.array(v_vec.to_python())
 
 
+def run_v_e_comparison(fig_dir: Path):
+    """Run a parallel FEM scenario (direct API) + NEURON-with-imem-recording
+    and compare V_e at probes between FEM-direct and LSA(NEURON i_mem).
+    """
+    from fem_neuron._validation import (
+        CylinderScenario,
+        line_source_potential,
+        run_fem,
+        run_neuron,
+    )
+
+    scenario = CylinderScenario(
+        L_um=20.0, diam_um=20.0,
+        Rm_ohm_cm2=10_000.0, Cm_uF_cm2=1.0, Ra_ohm_cm=100.0,
+        e_leak_mV=-65.0, v_init_mV=-65.0,
+        t_stop_ms=20.0, dt_ms=0.025,
+        sample_x_norm=(0.0, 0.5, 1.0),
+        I_inj_nA=0.5, inj_x_norm=0.5, inj_extent_norm=1.0,
+        mechanism="hh",
+        n_lateral=12,
+        direct_solver=False,
+        ecs_pad_um=200.0,
+        probe_positions_um=(
+            (15.0, 0.0, 0.0),
+            (50.0, 0.0, 0.0),
+            (150.0, 0.0, 0.0),
+        ),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="fem_m3_") as tmp:
+        print("  running FEM HH (direct API) for V_e probes ...")
+        fem_res = run_fem(scenario, work_dir=Path(tmp))
+    print("  running NEURON HH with i_membrane recording ...")
+    neu_res = run_neuron(scenario, record_imem=True)
+
+    probes = np.asarray(scenario.probe_positions_um)
+    n_probes = probes.shape[0]
+    t_ms = fem_res.t_s * 1e3
+
+    V_e_fem_direct_PT = fem_res.extra["V_e_probe_xt_V"]
+    probes_actual = fem_res.extra["probe_positions_um_actual"]
+
+    neu_imem = neu_res.extra["imem_recording"]
+    V_e_lsa_neuron_PT = line_source_potential(
+        probes, neu_imem.p1_um, neu_imem.p2_um, neu_imem.imem_st,
+        sigma_S_per_m=0.3, r_min_um=1.0,
+    )
+    V_e_lsa_resamp = np.zeros((n_probes, len(t_ms)))
+    for p in range(n_probes):
+        V_e_lsa_resamp[p] = np.interp(t_ms, neu_imem.t_ms, V_e_lsa_neuron_PT[p])
+
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(n_probes, 1, figsize=(8, 2.5 * n_probes), sharex=True)
+    if n_probes == 1:
+        axes = [axes]
+    for p in range(n_probes):
+        ax = axes[p]
+        x_um, y_um, z_um = probes[p]
+        x_act, y_act, z_act = probes_actual[p]
+        ax.plot(t_ms, V_e_fem_direct_PT[p] * 1e6, "-", color="C0", linewidth=1.6,
+                label="FEM (direct 3D V_e)")
+        ax.plot(t_ms, V_e_lsa_resamp[p] * 1e6, "--", color="C1", linewidth=1.4,
+                label="LSA on NEURON i_mem")
+        ax.set_ylabel("V_e [µV]")
+        ax.set_title(
+            f"probe ({x_um:.0f}, {y_um:.0f}, {z_um:.0f}) µm "
+            f"[snapped to ({x_act:.1f}, {y_act:.1f}, {z_act:.1f})]"
+        )
+        ax.legend(loc="best", fontsize=8)
+        ax.grid(alpha=0.3)
+    axes[-1].set_xlabel("t [ms]")
+    fig.suptitle("M3 — V_e at probes during HH spikes: FEM vs LSA", fontsize=11)
+    fig.tight_layout()
+    out = fig_dir / "m3_hh_v_e_lsa.png"
+    fig.savefig(out, dpi=130, bbox_inches="tight")
+    print(f"V_e comparison saved to {out}")
+
+
 def main():
     fig_dir = Path(__file__).parent / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +200,9 @@ def main():
     out = fig_dir / "m3_hh_single_compartment.png"
     fig.savefig(out, dpi=130, bbox_inches="tight")
     print(f"figure saved to {out}")
+
+    print("\nRunning V_e LSA comparison ...")
+    run_v_e_comparison(fig_dir)
 
 
 if __name__ == "__main__":
