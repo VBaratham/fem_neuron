@@ -107,7 +107,27 @@ Tracked here so we don't lose them:
 - **Variable time stepping.** NEURON's CVODE — likely never matters for FEM where the linear solve dominates; defer.
 - **Backwards compatibility with NEURON's RNG / random streams.** Won't match bit-for-bit for stochastic models.
 - **GUI / `h.PlotShape`.** Out of scope, probably forever.
-- **Performance parity with NEURON for cable-equation use cases.** Won't happen; FEM is fundamentally more expensive. The point is the extracellular field, not speed.
+- **Performance parity with NEURON for cable-equation use cases.** Won't happen; FEM is fundamentally more expensive. NEURON solves a tridiagonal cable system (~100 unknowns per timestep); we solve a sparse 3D KNP-EMI system (~2M DOFs per timestep on the M1 cylinder at `n_lateral=20`). At the time of writing, our naive implementation runs ~600× slower than NEURON at `n_lateral=10` and ~3000× slower at `n_lateral=20`. The point of this project is the extracellular field, not speed.
+
+  **Realistic scope, given that ceiling:**
+  - Single-cell EMI with detailed morphology: minutes to hours per run on a workstation. Tractable.
+  - Multi-cell EMI (10s of cells): hours to days on an HPC cluster. Bleeding edge — published examples (Jæger et al. 2025) do this with extreme effort.
+  - Network simulation (1000s of cells): not realistic with full 3D EMI today; that's NEURON+LFPy territory, and likely will be for years.
+
+  **Optimizations available** (rough order-of-magnitude available, stackable):
+  - **Iterative solver instead of MUMPS direct.** cgx supports this; we hardcode `direct: True` for the M1 demo. MUMPS scales as ~O(n^1.5) for sparse 3D and hits a wall around ~5M DOFs; preconditioned CG/GMRES with a good preconditioner scales ~O(n) and goes to billions. ~3–10× speedup at our scale, much more at larger scale.
+  - **MPI parallelism.** dolfinx is MPI-native end-to-end. ~8–12× on a 16-core workstation, near-linear to ~100 cores for our size.
+  - **Drop concentration tracking (pure EMI vs KNP-EMI).** 3× fewer DOFs, no Nernst-Planck nonlinearity, much smaller matrix. We pivoted to KNP-EMI at M1 because cgx's EMI module turned out broken upstream; fixing or rewriting EMI is the biggest single win available. Possibly worth doing for benchmark scenarios where concentrations are static.
+  - **Mesh grading.** Far-from-cell ECS doesn't need fine cells. Geometric grading from membrane-resolution outward typically cuts cell count 5–10×.
+  - **Better time-stepping.** IMEX schemes, larger dt with operator splitting. ~2–3×.
+
+  Stacked optimizations get us roughly 100–1000× over today's naive implementation: single-cell goes from "overnight" to "minutes on a workstation," small networks might fit on a cluster. Worth pursuing once the M1–M2 correctness story is solid.
+
+- **Realistic workflow we're designing for, in light of the above:**
+  1. Use FEM for ground-truth simulations of small benchmark scenarios where V_e accuracy matters (near-field MEA, ephaptic coupling, dense morphologies).
+  2. Compare against LFPy at every milestone — that's the headline diagnostic in our validation hierarchy.
+  3. Use FEM to *calibrate* faster approximations (LFPy line-source, custom hybrid schemes) for production-scale simulations.
+  4. Don't try to run FEM on 10,000-cell networks; accept that as outside scope.
 
 ## Progress log
 
