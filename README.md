@@ -62,7 +62,7 @@ print(t_vec.to_python())               # list of times, ms
 | HH and other voltage-gated channels | M3, M5 | M3 hand-ports HH; M5 covers Mainen-Sejnowski (Na, K, Ca, KCa) |
 | **Arbitrary `.mod` files** | M6 | BlueBrain `nmodl` parser → codegen. Required for true drop-in. |
 | Multi-section / branched topology | M4 | `Section.connect()` |
-| **SWC morphology + `Import3d_*` HOC wrappers** | M4 | `fem_neuron.morphology.load_swc()` and `h.Import3d_SWC_read` etc. |
+| **SWC morphology + `Import3d_*` HOC wrappers** | M4 | Two layers: a clean Python API (`fem_neuron.morphology.load_swc`) and HOC-compatible wrappers (`h.Import3d_SWC_read`, `h.Import3d_GUI`, `h.Import3d_Neurolucida3`) that delegate to it. Both produce the same `_Section` topology — Python API for new code, HOC wrappers for drop-in compat with existing scripts. |
 | **Synapses (ExpSyn, NetStim, NetCon)** | M7 | Unlocks 2-cell + small-network simulations |
 | Multiple IClamps | M2-extension | Trivial; just need to plumb |
 | MPI parallelism | M4.5 | Required before M5 (realistic morphologies) is tractable |
