@@ -564,7 +564,14 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
     elif scenario.mechanism == "hh":
         sec.insert("hh")
         # NEURON's HH defaults: g_Na = 0.12 S/cm², g_K = 0.036 S/cm², g_L = 0.0003 S/cm²
-        # E_Na = 50 mV, E_K = -77 mV, E_L = -54.3 mV — leave defaults for first comparison.
+        # E_Na = 50, E_K = -77, E_L = -54.3 mV.
+        # cgx's HH uses Nernst potentials computed from initial concentrations
+        # (Na_i=12, Na_e=140 → E_Na ≈ +64 mV; K_i=130, K_e=4 → E_K ≈ -90 mV).
+        # Override NEURON's ena/ek per-section to match cgx for apples-to-apples
+        # AP shape comparison.
+        for seg in sec:
+            seg.ena = 64.0   # cgx Nernst E_Na (mV) at default concentrations
+            seg.ek = -90.0   # cgx Nernst E_K (mV)
     else:
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
 
