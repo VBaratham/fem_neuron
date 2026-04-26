@@ -90,10 +90,11 @@ Tiers 0–8:
 - **M2 — `h` shim, minimal.** `h.Section`, `h.IClamp`, `h.finitialize`, `h.continuerun`, `seg.v`, `h.Vector().record(seg._ref_v)`. Enough to run the M1 test from a NEURON-style script.
 - **M3 — HH single compartment.** Hand-ported HH channel as a per-facet ODE bound to membrane BC. Validate AP shape.
 - **M4 — branched passive.** SWC → branched mesh, multi-section topology.
-- **M5 — Mainen & Sejnowski.** More hand-ported channels (Na, K, Ca, KCa, ...), section-specific channel densities.
+- **M4.5 — Performance pass (formerly part of M8).** Iterative solver (preconditioned CG/GMRES instead of MUMPS direct), MPI parallelism, body-fitted graded meshes. **Required before M5+** because realistic morphologies have 10M+ DOFs and the naive direct-solver approach scales as O(n^1.5) — an M5 sim with realistic Mainen+Sejnowski morphology would take ~5 days per run on a single core with our current setup. See "Performance parity with NEURON" entry under "Future work" for the cost analysis and stacked optimization roadmap.
+- **M5 — Mainen & Sejnowski.** More hand-ported channels (Na, K, Ca, KCa, ...), section-specific channel densities. Requires M4.5 perf work to be tractable.
 - **M6 — NMODL parser.** BlueBrain `nmodl` package → Python/UFL codegen for KINETIC + DERIVATIVE blocks.
 - **M7 — Blue Brain validation.**
-- **M8 — Performance.** Solver tuning, parallelism (FEniCSx is MPI-native).
+- **M8 — Further performance.** Anything left after M4.5: tuning preconditioners for KNP-EMI specifically, exploring ImplicitExplicit time stepping, GPU offload via PETSc.
 
 ## Future work / known gaps
 
