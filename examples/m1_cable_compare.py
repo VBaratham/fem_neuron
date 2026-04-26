@@ -130,6 +130,7 @@ def main():
             t_stop_ms=60.0, dt_ms=0.25,
             sample_x_norm=(0.0, 0.05, 0.1, 0.2, 0.4, 0.7, 1.0),
             I_inj_nA=0.5, inj_x_norm=0.0, inj_extent_norm=0.10,
+            n_lateral=20,                      # finer cross-section
         ),
         fig_dir, label="iclamp",
     )

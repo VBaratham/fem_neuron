@@ -45,6 +45,21 @@ class CylinderScenario:
     inj_x_norm: float = 0.0
     inj_extent_norm: float = 0.05  # 5% of cable length
 
+    # FEM mesh resolution. n_axial defaults to L/10 (10 µm cells, matched to
+    # NEURON's nseg=101 over 1000 µm). n_lateral controls how many cells span
+    # the bounding-box cross-section; the cylinder of radius `radius_um`
+    # spans about (radius / box_width) * n_lateral cells radially. Bumping
+    # n_lateral reduces stair-step boundary artifact; cost is ~quadratic in
+    # n_lateral for cross-section DOFs.
+    n_axial_override: int | None = None
+    n_lateral: int = 10
+
+    # Solver choice. True (default) = MUMPS direct factorization — robust
+    # but O(n^1.5) and memory-heavy. False = cgx's iterative path (GMRES +
+    # hypre boomeramg by default), much better at scale but convergence
+    # depends on the preconditioner.
+    direct_solver: bool = True
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -113,13 +128,15 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
 
     # Mesh
+    n_axial = scenario.n_axial_override if scenario.n_axial_override else int(scenario.L_um / 10.0)
     spec = CylinderMeshSpec(
         L_um=scenario.L_um,
         radius_um=scenario.radius_um,
         ecs_pad_um=max(10.0, 2 * scenario.radius_um),
-        n_axial=int(scenario.L_um / 10.0),
-        n_lateral=10,
+        n_axial=n_axial,
+        n_lateral=scenario.n_lateral,
     )
+    print(f"[FEM mesh] n_axial={n_axial}, n_lateral={scenario.n_lateral}")
     mesh_stem = work_dir / "cyl"
     mesh_path = cylinder_to_xdmf(spec, mesh_stem)
 
@@ -161,7 +178,7 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
             "a_syn": 1.0, "T_stim": 1.0, "scale": False,
         },
         "solver": {
-            "direct": True,
+            "direct": scenario.direct_solver,
             "output": {
                 "save_xdmf": False, "save_cpoints": False,
                 "save_pngs": False, "save_dat": False,
