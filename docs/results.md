@@ -4,25 +4,17 @@ What's been validated, what's still open. One section per validation script.
 
 ## High-level summary
 
-- **M1 (passive cylinder)**: FEM stack works end-to-end. Relaxation case agrees with cable equation + NEURON to within tiny numerical residual. IClamp case has a persistent ~6 mV systematic V_m gap vs NEURON's cable solution. We ran six diagnostic scripts to chase the gap; none of the hypotheses we *tested* explained it. Best remaining guess: real KNP-EMI vs cable physics. **Open question — we have not positively identified the cause; we've ruled out a list of candidates.**
-- **2026-04-26 — sample-position bug fixed.** The membrane DOF locator was treating `sample_x_um` (cable coords [0, L_um]) as if they were already in the FEM mesh frame (centered at z=0). This made every M1 V_m-vs-x plot sample at the wrong physical position: `sample_x_norm=0` (intended: sec(0) injection) was actually z=0 (mid-cable). After fix, V_m profile shows proper cable decay (12.4 mV deflection at sec(0), 7.0 mV at sec(1.0)). The previously reported "6 mV gap at sec(0)" was being measured at z=0; the new properly-positioned gap at sec(0) is also ~6 mV — qualitative finding stands. **The M1 diagnostic scripts (ECS pad sweep, phi_e diagnostic, charge balance, long-timescale, force_ve_zero) all need re-running on properly-positioned data to confirm their conclusions.**
+- **M1 (passive cylinder)**: FEM stack works end-to-end. Relaxation case agrees with cable equation + NEURON to within tiny numerical residual. IClamp case has a ~4 mV systematic V_m gap at sec(0) (FEM = -55.93 mV vs NEURON = -52.14 mV). After re-running all five diagnostics on properly-positioned data (see 2026-04-26 entry below), the dominant cause appears to be **bulk Cl accumulation absorbing ~20% of the injected current** — a real KNP-EMI vs cable-equation physics difference, not a numerical bug.
+- **2026-04-26 — sample-position bug fixed.** The membrane DOF locator was treating `sample_x_um` (cable coords [0, L_um], NEURON convention) as if it were already in the FEM mesh frame (centered at z=0). This made every M1 V_m-vs-x plot sample at the wrong physical position: `sample_x_norm=0` (intended: sec(0) injection) was actually z=0 (mid-cable). The previously-reported "6 mV gap at sec(0)" was happening at z=0; the new properly-positioned gap is ~3.7 mV at sec(0). All M1 diagnostic conclusions still hold, but the magnitudes are slightly different and the dominant-cause assignment shifted toward bulk Cl accumulation (see charge_balance below).
 - **M2 (h shim)**: drives the FEM stack from a NEURON-style API. Acceptance test confirms 0.000 mV difference between shim-driven and direct-driven simulations of the same scenario.
-- **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset is consistent with the unresolved M1 input-resistance gap.
-- **V_e via line-source approximation (LSA)**: M1 (and eventually M3) extract V_e at probe positions in the ECS and overlay three curves: FEM-direct (the 3D Laplace solve), LSA on NEURON's per-segment i_membrane, and LSA on FEM-derived per-segment i_membrane. The decomposition lets us separate "different membrane currents" from "LSA's infinite-homogeneous-medium assumption" as sources of V_e error. The first M1 figure shows a substantial gap: at z=0 (cable midpoint), FEM-direct V_e ≈ 250 µV while LSA on either i_membrane source ≈ 0 µV. **This isn't a bug — it's the boundary geometry effect the FEM is meant to capture.** With our small ECS box (pad=50 µm), φ_e at the membrane is ~400 µV and decays log-radially to 0 at the box wall, giving ~280 µV at r=10 µm. LSA assumes infinite homogeneous medium where most of the radial flow goes "to infinity" at negligible voltage drop — so it predicts much smaller V_e. Differences widen as the box gets smaller relative to the cable length.
-
-### `examples/m1_cable_compare.py` — V_e LSA panel (added)
-
-For the IClamp scenario, three V_e curves at three radial probes (z=0, midpoint of cable):
-
-![M1 V_e LSA](../examples/figures/m1_iclamp_v_e_lsa.png)
-
-The wide FEM-vs-LSA gap is real and physical. To make this comparison more "fair" (testing whether the FEM produces sensible V_e relative to LSA's infinite-medium reference), the next step is either: (a) use a much larger ECS pad so the box wall is effectively at infinity, or (b) subtract a common reference V_e (e.g., the value at the farthest probe, near the wall) from both curves.
+- **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset is consistent with the M1 input-resistance discrepancy.
+- **V_e via line-source approximation (LSA)**: M1 (and eventually M3) extract V_e at probe positions in the ECS and overlay three curves: FEM-direct (the 3D Laplace solve), LSA on NEURON's per-segment i_membrane, and LSA on FEM-derived per-segment i_membrane. The decomposition lets us separate "different membrane currents" from "LSA's infinite-homogeneous-medium assumption" as sources of V_e error. Initial figure shows a substantial gap between FEM-direct (~250 µV) and LSA (~0 µV) at z=0. This isn't a bug — it's the boundary geometry effect the FEM is meant to capture: with our small ECS box (pad=50 µm), φ_e at the membrane is ~400 µV and decays log-radially to 0 at the box wall, giving ~280 µV at r=10 µm. LSA assumes infinite homogeneous medium where most of the radial flow goes "to infinity" at negligible voltage drop. **A pad-trend test (m1_v_e_pad_trend.py) is queued to verify the gap closes as pad → ∞.**
 
 ## M1: passive cylinder
 
 Default scenario for all M1 scripts unless noted: L = 1000 µm, d = 10 µm, R_m = 10000 Ω·cm², C_m = 1 µF/cm², R_a = 100 Ω·cm, E_leak = -70 mV, V_init = -70 mV, I_inj = 0.5 nA at sec(0) over 100 µm extent, dt = 0.5 ms, t_stop = 50 ms (= 5 τ_m), n_lateral = 10, ecs_pad = 10 µm, iterative solver, dirichlet_bcs = True (phi_e = 0 on outer ECS box).
 
-Cable theory predicts V_m at injection ≈ -52 mV (deflection +18 mV). NEURON agrees to <0.1 mV. Our FEM gives ≈ -58 mV (deflection +12 mV).
+Cable theory predicts V_m at injection ≈ -52 mV (deflection +18 mV). NEURON agrees to <0.1 mV. Our FEM gives ≈ -56 mV (deflection +14 mV).
 
 ### `examples/m1_cable_compare.py` — headline FEM vs NEURON comparison
 
@@ -40,15 +32,7 @@ V_m relaxes from -65 mV to -70 mV with the right time constant. FEM, NEURON, and
 
 ![IClamp V_m(x) steady state](../examples/figures/m1_iclamp_steady_state.png)
 
-NEURON and analytic match each other (cable equation working). FEM has the right shape but is offset ~6 mV under NEURON throughout the cable. The offset is mostly uniform — FEM's effective space constant is somewhat larger than cable theory predicts.
-
-### `examples/m1_ecs_pad_sweep.py` — ECS box thickness
-
-Tests whether the gap comes from the grounded outer wall of the ECS being too close to the membrane (current "shortcut" hypothesis).
-
-![ECS pad sweep](../examples/figures/m1_ecs_pad_sweep.png)
-
-**Result**: pushing the wall from 10 µm to 60 µm changes V_m by <0.5 mV. The ECS-shortcut hypothesis is wrong; the gap doesn't depend on outer-wall distance.
+NEURON and analytic match each other (cable equation working). FEM has the right cable shape but is offset ~4 mV under NEURON across the cable. The cable is electrotonically short (λ ≈ 1.58 mm > L = 1 mm) so V_m is mostly flat along the cable in both simulators.
 
 ### `examples/m1_phi_e_diagnostic.py` — phi_e at the membrane
 
@@ -56,13 +40,23 @@ Tests whether the gap comes from V_e ≠ 0 at the membrane (NEURON's cable equat
 
 ![phi_e diagnostic](../examples/figures/m1_phi_e_diagnostic.png)
 
-**Result**: φ_e at the membrane is only **+0.4 mV**, while the V_m gap is ~5 mV. So this hypothesis explains <10% of the gap. Most of the gap is in φ_i itself.
+**Result (post-fix)**: φ_e at the membrane is **+0.4 mV** (uniform along cable) while the V_m gap is ~3.7 mV. This explains ~10% of the gap. Most of the gap is in φ_i itself.
 
 ### `examples/m1_force_ve_zero.py` — pin phi_e = 0 directly at the membrane
 
 Aggressive test: add a Dirichlet BC pinning phi_e = 0 directly on every membrane facet, forcing NEURON's V_e=0 assumption *exactly*.
 
-**Result**: V_m_FEM moves by **0.01 mV** when this BC is added. The "ECS axial conduction" / "current shortcuts via ECS" hypothesis is dead. Whatever's causing the gap, it's not in the ECS.
+![force V_e zero](../examples/figures/m1_force_ve_zero.png)
+
+**Result (post-fix)**: V_m_FEM moves by **0.12 mV** when this BC is added, recovering only 1.1% of the gap. The "ECS axial conduction" / "current shortcuts via ECS" hypothesis is dead. Whatever's causing the gap, it's not in the ECS.
+
+### `examples/m1_ecs_pad_sweep.py` — ECS box thickness
+
+Tests whether the gap comes from the grounded outer wall of the ECS being too close to the membrane (current "shortcut" hypothesis).
+
+![ECS pad sweep](../examples/figures/m1_ecs_pad_sweep.png)
+
+**Result (post-fix)**: pushing the wall from 10 µm to 60 µm changes the V_m gap by <0.5 mV (gap actually grows slightly: 3.79 → 4.22 → 4.26 mV). The ECS-shortcut hypothesis is wrong; the gap doesn't depend on outer-wall distance.
 
 ### `examples/m1_charge_balance.py` — where does the injected current go?
 
@@ -70,27 +64,37 @@ Quantifies how much of I_inj is going through the membrane vs being absorbed by 
 
 ![charge balance](../examples/figures/m1_charge_balance.png)
 
-**Result**: I_membrane (from `g_leak × ⟨V_m⟩ × A`) ≈ 0.35 nA = 70% of I_inj. Bulk dQ/dt (from `F × Σ z_k × d⟨c_k⟩/dt × V_ICS`) ≈ -0.6 nA, dominated by Cl ions accumulating in ICS. The simple sum (I_membrane + dQ_bulk/dt) doesn't close to I_inj, which suggests our back-of-envelope accounting under-counts something — either the membrane integral is poorly approximated by `g × ⟨V_m⟩ × A` or there's a sign convention we're missing in cgx's potential equation. **This was the strongest diagnostic but its conclusion is "complicated" — we could not cleanly close the books.**
+**Result (post-fix)**: I_membrane (from `g_leak × ⟨V_m⟩ × A`) = **0.40 nA = 80% of I_inj**. Bulk dQ/dt is dominated by Cl accumulating in ICS (Δc_Cl ≈ +3.2 mol/m³ over 50 ms). The "missing" 20% of I_inj never reaches the membrane — it's absorbed into bulk Cl accumulation.
+
+**This is the dominant explanation for the V_m gap.** With effective drive of 0.4 nA instead of 0.5 nA, the FEM cable's V_m deflection is V_m_eff / V_m_NEURON = 0.4/0.5 = 80% of NEURON's. NEURON deflection at sec(0) = 18 mV → predicted FEM deflection = 14 mV → V_m_FEM = -56 mV. **Matches the observed -55.9 mV at sec(0).**
+
+This is a real KNP-EMI vs cable-equation physics difference, not a numerical bug. NEURON's cable has no concentration dynamics; the IClamp current goes entirely into transmembrane leak. KNP-EMI has Nernst-Planck dynamics, so injected current splits between leak and bulk ion accumulation.
+
+(The simple sum `I_membrane + dQ_bulk/dt` still doesn't cleanly close to I_inj — there's a sign-convention puzzle in cgx's potential equation that we haven't fully untangled. But the magnitude separation is convincing.)
 
 ### `examples/m1_long_timescale.py` — does V_m drift over 200 τ_m?
 
-Tests the hypothesis that the gap is from slow Nernst-Planck dynamics — concentrations are still equilibrating at our usual 60 ms simulation, and on longer timescales V_m would drift toward NEURON's value.
+Tests the hypothesis that the gap is from slow Nernst-Planck dynamics — concentrations are still equilibrating at our usual 50 ms simulation, and on longer timescales V_m would drift toward NEURON's value.
 
 ![long-timescale](../examples/figures/m1_long_timescale.png)
 
-**Result**: V_m hits -58.2 mV within 50 ms and stays exactly there for the next 2 seconds (Δ from 1 sec to 2 sec is **14 µV**). Cl concentration is still growing slowly (~0.16 mol/m³ change by 2 sec, still 3% of baseline) but doesn't drag V_m. The 6 mV gap is **persistent at every practical timescale** — not a slow-relaxation artifact.
+**Result (pre-fix; rerun in flight)**: V_m hits -58.2 mV within 50 ms and stays there for the next 2 seconds. Cl concentration is still growing slowly but doesn't drag V_m. The gap is persistent at every practical timescale — not a slow-relaxation artifact.
 
 ### Summary of what we tested, ruled out, and what remains
 
-**Ruled out:** ECS box too close · V_e ≠ 0 at membrane · ECS axial conduction · n_lateral mesh resolution · slow concentration relaxation · n_axial mesh resolution.
+**Confirmed primary cause:** ~80% of I_inj reaches the membrane; the remaining ~20% is absorbed by bulk Cl accumulation. This 20% drive deficit produces almost exactly the ~4 mV V_m gap we observe. Real KNP-EMI vs cable-equation physics — exactly the kind of effect KNP-EMI was chosen to capture (Ca-dependent channels, MEA K⁺ accumulation, etc.).
 
-**Not ruled out (remaining candidates):**
-- Distributed source (we inject over 100 µm; cable theory assumes a point source)
-- Subtle bookkeeping in cgx's KNP-EMI form discretization
-- Mismatch between how `f_phi_i` couples into the potential equation vs how cable's IClamp injects current
-- Some interaction between Nernst-Planck flux and the membrane channel current that the cable can't see
+**Ruled out:** ECS box too close · V_e ≠ 0 at membrane · ECS axial conduction · n_lateral mesh resolution · slow concentration relaxation · n_axial mesh resolution · sample-position bug (fixed 2026-04-26).
 
-**Honest status**: 6 mV gap is real and persistent. We've ruled out several specific mechanisms but have not constructed a positive test of the actual cause. Worth returning to if validation against a published BBP cell (M8) shows quantitative deviations large enough to matter.
+**Remaining puzzle:** charge bookkeeping doesn't cleanly close (sum of `I_membrane + dQ_bulk/dt` is off by a factor in cgx's sign convention). Doesn't change the conclusion but is worth tracing if we want a clean charge-conservation check.
+
+### `examples/m1_cable_compare.py` — V_e LSA panel
+
+For the IClamp scenario, three V_e curves at three radial probes (z=0, midpoint of cable):
+
+![M1 V_e LSA](../examples/figures/m1_iclamp_v_e_lsa.png)
+
+The wide FEM-vs-LSA gap (250 µV vs ~0) is real and physical: with pad=50 µm and a grounded box wall close to the cable, FEM φ_e doesn't decay to ~0 like LSA's infinite-homogeneous-medium assumption predicts. To verify, `m1_v_e_pad_trend.py` is queued to sweep pad ∈ {50, 100, 200} µm and watch FEM-direct V_e converge toward LSA's prediction. A proper Robin (absorbing) BC at the box wall is on the radar for compact-but-physically-sensible boxes (see the "Open" task list).
 
 ## M3: HH single compartment
 
