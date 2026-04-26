@@ -99,6 +99,16 @@ class CylinderScenario:
     # Default False (skip the concentration pins) per our 2026-04-26 fix.
     dirichlet_concentrations_at_wall: bool = False
 
+    # Use the gmsh-based graded mesh instead of the structured uniform
+    # box mesh. With graded=True, n_lateral / n_axial_override are
+    # ignored; instead the size field grows from `graded_h_membrane_um`
+    # at the membrane to `graded_h_outer_um` at the outer wall over a
+    # distance of `graded_grade_distance_um` (default = ecs_pad_um).
+    use_graded_mesh: bool = False
+    graded_h_membrane_um: float = 1.5
+    graded_h_outer_um: float = 50.0
+    graded_grade_distance_um: float | None = None
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -167,18 +177,34 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
 
     # Mesh
-    n_axial = scenario.n_axial_override if scenario.n_axial_override else int(scenario.L_um / 10.0)
     ecs_pad = scenario.ecs_pad_um if scenario.ecs_pad_um is not None else max(10.0, 2 * scenario.radius_um)
-    spec = CylinderMeshSpec(
-        L_um=scenario.L_um,
-        radius_um=scenario.radius_um,
-        ecs_pad_um=ecs_pad,
-        n_axial=n_axial,
-        n_lateral=scenario.n_lateral,
-    )
-    print(f"[FEM mesh] n_axial={n_axial}, n_lateral={scenario.n_lateral}, ecs_pad={ecs_pad}µm")
     mesh_stem = work_dir / "cyl"
-    mesh_path = cylinder_to_xdmf(spec, mesh_stem)
+    if scenario.use_graded_mesh:
+        from fem_neuron.mesh.cylinder_graded import (
+            GradedCylinderMeshSpec, cylinder_graded_to_xdmf,
+        )
+        spec = GradedCylinderMeshSpec(
+            L_um=scenario.L_um,
+            radius_um=scenario.radius_um,
+            ecs_pad_um=ecs_pad,
+            h_membrane_um=scenario.graded_h_membrane_um,
+            h_outer_um=scenario.graded_h_outer_um,
+            grade_distance_um=scenario.graded_grade_distance_um,
+        )
+        print(f"[FEM mesh] graded: pad={ecs_pad}µm, "
+              f"h={scenario.graded_h_membrane_um}→{scenario.graded_h_outer_um}µm")
+        mesh_path = cylinder_graded_to_xdmf(spec, mesh_stem)
+    else:
+        n_axial = scenario.n_axial_override if scenario.n_axial_override else int(scenario.L_um / 10.0)
+        spec = CylinderMeshSpec(
+            L_um=scenario.L_um,
+            radius_um=scenario.radius_um,
+            ecs_pad_um=ecs_pad,
+            n_axial=n_axial,
+            n_lateral=scenario.n_lateral,
+        )
+        print(f"[FEM mesh] n_axial={n_axial}, n_lateral={scenario.n_lateral}, ecs_pad={ecs_pad}µm")
+        mesh_path = cylinder_to_xdmf(spec, mesh_stem)
 
     # Time-stepping plan in seconds
     dt_s = scenario.dt_ms * 1e-3
