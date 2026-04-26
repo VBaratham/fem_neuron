@@ -195,6 +195,19 @@ class ProblemKNPEMI(MixedDimensionalProblem):
 
             print("Phi_e pinned at (dof, point):", vertex_dof, point)
 
+        # fem_neuron patch: optionally pin phi_e = 0 on the membrane facets
+        # (gamma_tags), forcing NEURON's V_e=0-at-membrane assumption. Used
+        # to diagnose the FEM-vs-cable V_m gap; expects ECS axial conduction
+        # to be the dominant cause, so removing it should recover cable.
+        if getattr(self, "pin_phi_e_on_membrane", False):
+            print("[fem_neuron patch] Pinning phi_e = 0 on membrane facets")
+            We = self.V_list[self.num_variables:]
+            W_phi_e = We[self.N_ions]
+            zero = dfx.fem.Function(W_phi_e)
+            mem_facets = np.concatenate([self.boundaries.find(tag) for tag in self.gamma_tags])
+            mem_dofs = dfx.fem.locate_dofs_topological(W_phi_e, self.boundaries.dim, mem_facets)
+            bcs.append(dfx.fem.dirichletbc(zero, mem_dofs))
+
         self.bcs = bcs
 
     def setup_source_terms(self):

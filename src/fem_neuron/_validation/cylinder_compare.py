@@ -67,6 +67,19 @@ class CylinderScenario:
     # assumption. None = default heuristic (max(10, 2*radius)).
     ecs_pad_um: float | None = None
 
+    # Diagnostic: pin phi_e = 0 directly on the membrane facets (Dirichlet),
+    # forcing NEURON's "V_e=0 at membrane" assumption. With this on, the FEM
+    # ECS effectively becomes a one-way sink (current crossing the membrane
+    # vanishes immediately), removing axial conduction in ECS. Used to test
+    # whether the FEM-vs-cable V_m gap is fully explained by ECS axial
+    # conduction.
+    force_v_e_zero_at_membrane: bool = False
+
+    # Membrane mechanism: "passive" (PassiveLeak via Cl) or "hh" (cgx's
+    # Hodgkin-Huxley with Na/K voltage-gated channels + per-ion leak).
+    # M2 is passive only; M3 onwards adds hh.
+    mechanism: str = "passive"
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -197,9 +210,22 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     cfg_path.write_text(yaml.safe_dump(cfg))
 
     problem = ProblemKNPEMI(config_file=str(cfg_path))
-    problem.g_Na_leak.value = 0.0
-    problem.g_K_leak.value = 0.0
-    problem.g_Cl_leak.value = 0.0
+    if scenario.mechanism == "passive":
+        # Zero cgx's per-ion leaks so PassiveLeak (Cl-only) is the entire membrane current.
+        problem.g_Na_leak.value = 0.0
+        problem.g_K_leak.value = 0.0
+        problem.g_Cl_leak.value = 0.0
+    elif scenario.mechanism == "hh":
+        # Use cgx's HH defaults for g_Na_leak, g_K_leak, g_Cl_leak, g_Na_bar, g_K_bar.
+        pass
+    else:
+        raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
+    if scenario.force_v_e_zero_at_membrane:
+        # Patched cgx reads this attribute in setup_boundary_conditions, but
+        # __init__ already ran setup_boundary_conditions before we got here.
+        # Set the flag and re-run BC setup.
+        problem.pin_phi_e_on_membrane = True
+        problem.setup_boundary_conditions()
 
     problem.set_initial_conditions()
 
@@ -226,13 +252,21 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
             f"f_i_{diag['carrier_ion']}={diag['f_i_carrier_value']:.3e} (mol/(m³·s))"
         )
 
-    leak = PassiveLeak(
-        problem,
-        g_leak=scenario.g_leak_S_per_m2,
-        e_leak=scenario.e_leak_V,
-        ion_name="Cl",
-    )
-    problem.init_ionic_models([leak])
+    if scenario.mechanism == "passive":
+        leak = PassiveLeak(
+            problem,
+            g_leak=scenario.g_leak_S_per_m2,
+            e_leak=scenario.e_leak_V,
+            ion_name="Cl",
+        )
+        models = [leak]
+    elif scenario.mechanism == "hh":
+        from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+        hh = HodgkinHuxley(problem, use_Rush_Larsen=True, time_steps_ODE=25)
+        models = [hh]
+    else:
+        raise AssertionError(scenario.mechanism)
+    problem.init_ionic_models(models)
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
 
@@ -259,6 +293,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         extra={
             "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
             "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+            "c_i_xt": recorder.c_i_xt.copy(),
+            "c_e_xt": recorder.c_e_xt.copy(),
+            "c_i_avg_kt": recorder.c_i_avg.copy(),  # shape (n_ions, n_t), mol/m³
+            "ion_names": list(recorder.ion_names),
         },
     )
 
@@ -313,12 +351,12 @@ def _locate_membrane_dofs_along_axis(
 
 
 class _PhiMRecorder:
-    """Stores phi_m_prev, phi_i, and phi_e at sample_dofs each timestep.
+    """Stores phi_m_prev, phi_i, phi_e, plus per-ion ICS/ECS concentrations
+    at sample_dofs each timestep.
 
-    phi_m_prev = phi_i - phi_e is the "membrane potential" cgx exposes; we
-    also record phi_i and phi_e separately so the user can see how much of
-    V_m is contributed by phi_e being non-zero (the violation of NEURON's
-    cable assumption that V_e ≡ 0).
+    The concentration recording lets us quantify dQ/dt = F * Σ z_k d<c_k>/dt
+    integrated over ICS — the rate at which the bulk is "absorbing" charge
+    into concentration changes, vs flowing out through the membrane.
     """
 
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int):
@@ -331,16 +369,47 @@ class _PhiMRecorder:
         self.v_m_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
         self.phi_i_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
         self.phi_e_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
+        # Per-ion concentrations (mol/m^3) at sample_dofs, ICS and ECS sides
+        self.n_ions = problem.N_ions
+        self.ion_names = [ion["name"] for ion in problem.ion_list]
+        self.c_i_xt = np.zeros((self.n_ions, n_x, n_steps + 1), dtype=np.float64)
+        self.c_e_xt = np.zeros((self.n_ions, n_x, n_steps + 1), dtype=np.float64)
+        # Volume-averaged ICS concentrations (computed via UFL integral) per timestep
+        self.c_i_avg = np.zeros((self.n_ions, n_steps + 1), dtype=np.float64)
+        self._cache_avg_forms()
         self._step_idx = 0
-        # Record the initial condition at t=0
         self._record(t_s=0.0)
 
+    def _cache_avg_forms(self):
+        """Pre-compile UFL forms for ⟨c_k⟩_ICS = (∫_ICS c_k dx) / V_ICS."""
+        import dolfinx.fem
+        import ufl
+        p = self.problem
+        # ICS volume measure tagged 1; rely on cgx's existing self.dx
+        # (built from subdomains) so we get the right ICS subdomain.
+        dxi = p.dx(p.intra_tags) if not isinstance(p.intra_tags, int) else p.dx(p.intra_tags)
+        self._dxi = dxi
+        self._vol_ics_form = dolfinx.fem.form(1.0 * dxi)
+        self._c_avg_forms = []
+        for k in range(self.n_ions):
+            f = dolfinx.fem.form(p.wh[0][k] * dxi)
+            self._c_avg_forms.append(f)
+
     def _record(self, t_s: float):
+        import dolfinx.fem
         p = self.problem
         self.t_s[self._step_idx] = t_s
         self.v_m_xt_V[:, self._step_idx] = p.phi_m_prev.x.array[self.sample_dofs]
         self.phi_i_xt_V[:, self._step_idx] = p.wh[0][p.N_ions].x.array[self.sample_dofs]
         self.phi_e_xt_V[:, self._step_idx] = p.wh[1][p.N_ions].x.array[self.sample_dofs]
+        for k in range(self.n_ions):
+            self.c_i_xt[k, :, self._step_idx] = p.wh[0][k].x.array[self.sample_dofs]
+            self.c_e_xt[k, :, self._step_idx] = p.wh[1][k].x.array[self.sample_dofs]
+        # Volume-averaged ICS concentrations
+        v_ics = float(dolfinx.fem.assemble_scalar(self._vol_ics_form))
+        for k in range(self.n_ions):
+            integrated = float(dolfinx.fem.assemble_scalar(self._c_avg_forms[k]))
+            self.c_i_avg[k, self._step_idx] = integrated / v_ics if v_ics > 0 else 0.0
         self._step_idx += 1
 
     def __call__(self, step_i: int, t_s: float):
@@ -487,10 +556,17 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
     sec.nseg = 101
     sec.Ra = scenario.Ra_ohm_cm
     sec.cm = scenario.Cm_uF_cm2
-    sec.insert("pas")
-    for seg in sec:
-        seg.pas.g = 1.0 / scenario.Rm_ohm_cm2
-        seg.pas.e = scenario.e_leak_mV
+    if scenario.mechanism == "passive":
+        sec.insert("pas")
+        for seg in sec:
+            seg.pas.g = 1.0 / scenario.Rm_ohm_cm2
+            seg.pas.e = scenario.e_leak_mV
+    elif scenario.mechanism == "hh":
+        sec.insert("hh")
+        # NEURON's HH defaults: g_Na = 0.12 S/cm², g_K = 0.036 S/cm², g_L = 0.0003 S/cm²
+        # E_Na = 50 mV, E_K = -77 mV, E_L = -54.3 mV — leave defaults for first comparison.
+    else:
+        raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
 
     iclamp = None
     if scenario.I_inj_nA != 0.0:
