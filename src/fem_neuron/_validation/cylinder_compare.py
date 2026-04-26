@@ -133,6 +133,11 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         "time_steps": n_steps,
         "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
         "C_M": scenario.C_M_F_per_m2,
+        # Dirichlet phi_e=0 on outer ECS boundary. Otherwise (default pure
+        # Neumann), nullspace.remove(b) eats the constant component of any
+        # nonzero-integral bulk source like our IClamp f_phi_i — giving the
+        # 12× magnitude shortfall we observed.
+        "dirichlet_bcs": True,
         "input_dir": "",
         "output_dir": str(work_dir / "out") + "/",
         "mesh_file": str(mesh_path),
