@@ -232,6 +232,9 @@ class _Section:
         self._pas_g: float = 0.001     # S/cm²
         self._pas_e: float = -65.0     # mV
         self._hh: dict = {}            # hh-mech params; reads see NEURON defaults
+        # Topology (set by Section.connect; root section has parent_section=None)
+        self._parent_section: _Section | None = None
+        self._parent_x: float = 1.0
 
     def insert(self, mech_name: str):
         if mech_name not in ("pas", "hh"):
@@ -240,6 +243,44 @@ class _Section:
                 f"are supported. See PROJECT_PLAN.md for the milestone schedule."
             )
         self._mechanisms.add(mech_name)
+        return None
+
+    def connect(self, parent_or_segment, parent_x: float | None = None):
+        """Attach this section to a parent.
+
+        Mirrors NEURON's two calling conventions:
+            child.connect(parent_segment)            # parent_segment = parent(x)
+            child.connect(parent_section, x_norm)    # legacy positional form
+
+        `x_norm` is where on the parent this child connects, in [0, 1].
+        Default 1.0 (distal end of parent), matching NEURON's default.
+
+        For the M4 stage 1 implementation we record the topology but the
+        branched mesher (M4 stage 3) is what actually uses it. Calling
+        `h.continuerun()` with multiple connected sections falls back to
+        simulating only the root section with a warning.
+        """
+        if isinstance(parent_or_segment, _Segment):
+            if parent_x is not None:
+                raise TypeError(
+                    "connect(parent_segment) takes the segment alone; "
+                    "use connect(parent_section, x) for the two-arg form."
+                )
+            parent_section = parent_or_segment._section
+            x = parent_or_segment.x
+        elif isinstance(parent_or_segment, _Section):
+            parent_section = parent_or_segment
+            x = 1.0 if parent_x is None else float(parent_x)
+        else:
+            raise TypeError(
+                f"connect expects a Section or Segment; got {type(parent_or_segment).__name__}"
+            )
+
+        if not 0.0 <= x <= 1.0:
+            raise ValueError(f"parent_x must be in [0, 1]; got {x}")
+
+        self._parent_section = parent_section
+        self._parent_x = x
         return None
 
     def __call__(self, x: float) -> _Segment:
@@ -365,12 +406,25 @@ class _HFacade:
         """
         if self._v_init is None:
             raise RuntimeError("Call h.finitialize(v_init) before h.continuerun(t_stop).")
-        if len(self._sections) != 1:
-            raise NotImplementedError(
-                f"h.continuerun supports exactly one section in M2; got {len(self._sections)}. "
-                f"Branched topology lands in M4."
+        if len(self._sections) == 0:
+            raise RuntimeError("No Section created — call h.Section() first.")
+        if len(self._sections) > 1:
+            # M4 stage 1: parsing + Section.connect() work, but the branched
+            # mesher isn't here yet. We simulate only the root section to
+            # exercise the API; full branched topology lands at M4 stage 3.
+            roots = [s for s in self._sections if s._parent_section is None]
+            if len(roots) != 1:
+                raise NotImplementedError(
+                    f"Multi-section topology with {len(roots)} roots is not yet "
+                    "supported (M4 stage 3+). Pass a single connected tree."
+                )
+            print(
+                f"[fem_neuron h.continuerun] {len(self._sections)} sections present "
+                f"but only the root will be simulated (M4 mesh stage pending)."
             )
-        sec = self._sections[0]
+            sec = roots[0]
+        else:
+            sec = self._sections[0]
         if not sec._mechanisms:
             raise NotImplementedError(
                 "Insert at least one mechanism on your section before calling continuerun. "
