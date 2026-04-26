@@ -568,6 +568,18 @@ class _RecordingSolverKNPEMI:
         n_steps = self.recorder.n_steps
         dt = p.dt
         t = p.t
+
+        # Progress reporter: print at start, ~10 times during, and at end.
+        # Includes step/total, sim time, wall-time elapsed, ETA, and the
+        # current V_m at the first sample DOF (proxy for "is it doing
+        # something physical"). Stdout is flushed so it shows up promptly
+        # even when piped through `tail`.
+        import time, sys
+        progress_stride = max(1, n_steps // 10)
+        wall_t0 = time.time()
+        print(f"[FEM] solve loop: {n_steps} timesteps × dt={float(dt.value)*1e3:.3g} ms "
+              f"= {n_steps * float(dt.value)*1e3:.3g} ms total simulated", flush=True)
+
         for i in range(1, n_steps + 1):
             t.value += float(dt.value)
 
@@ -613,6 +625,22 @@ class _RecordingSolverKNPEMI:
             p.phi_m_prev.x.scatter_forward()
 
             self.recorder(step_i=i, t_s=float(t.value))
+
+            if i == 1 or i % progress_stride == 0 or i == n_steps:
+                wall_dt = time.time() - wall_t0
+                rate = i / wall_dt if wall_dt > 0 else 0.0
+                eta = (n_steps - i) / rate if rate > 0 else float("inf")
+                v_m_first_mV = self.recorder.v_m_xt_V[0, self.recorder._step_idx - 1] * 1e3
+                print(
+                    f"[FEM] step {i:>5d}/{n_steps}  "
+                    f"({100*i/n_steps:5.1f}%)  "
+                    f"sim_t={float(t.value)*1e3:7.2f} ms  "
+                    f"wall={wall_dt:6.1f}s  "
+                    f"rate={rate:5.2f} step/s  "
+                    f"ETA={eta:6.0f}s  "
+                    f"V_m[0]={v_m_first_mV:+7.3f} mV",
+                    flush=True,
+                )
 
 
 # =============================================================================
