@@ -67,9 +67,24 @@ print(t_vec.to_python())               # list of times, ms
 | Multiple IClamps | M2-extension | Trivial; just need to plumb |
 | MPI parallelism | M4.5 | Required before M5 (realistic morphologies) is tractable |
 
-### Not planned for v1 — but on the radar
+### HOC-based models — the "adopt from NEURON" plan (M6.5)
 
-- **Full HOC interpreter.** Implementing the HOC language at runtime is a small-language-runtime project (dynamic typing, templates, file I/O, GUI bindings). For v1 we cover the most common HOC pattern (loading SWC morphologies via `Import3d_*`) with thin Python wrappers — see M4. Models that depend on custom HOC code (template-based cell builders, HOC-side simulation control) will need manual translation. A pragmatic alternative we may build later: a **HOC → Python conversion helper** that uses real NEURON to parse the HOC, walks the resulting Section tree, and emits equivalent Python-NEURON code that runs in our shim. That gets us to "drop-in" for HOC-based models without writing an interpreter.
+Many canonical published models — Hay 2011 L5 PC, Mainen-Sejnowski 1996, BBP cells, most of ModelDB — are HOC-based. We're not writing a HOC interpreter (way too much engineering). Instead, the planned workflow at M6.5 is:
+
+```python
+from neuron import h as real_neuron_h
+real_neuron_h.load_file("hay_model.hoc")     # let real NEURON parse the HOC
+
+import fem_neuron
+sections = fem_neuron.adopt_from_neuron()    # walk h.allsec(), copy to fem_neuron Sections
+# run from here using fem_neuron's FEM stack — no HOC needed afterward
+```
+
+We use real NEURON as the HOC parser; afterward, the simulation runs on our FEM. This covers HOC-template models (the majority of the published long tail) with ~200-500 lines of glue rather than an interpreter. M4's `Import3d_*` wrappers cover the simpler case of "HOC-loaded SWC morphology"; M6.5 covers full HOC cell-construction code.
+
+### Not planned, period
+
+- **Full HOC interpreter at runtime.** See M6.5 above for the workaround.
 - **GUI tools** (`PlotShape`, NEURON main window). Out of scope, probably forever.
 - **`cvode` (variable timestep).** Doesn't fit naturally with FEM time-stepping; FEM linear solve dominates anyway.
 - **Bit-for-bit reproduction of NEURON's RNG / random streams.** Stochastic models won't match NEURON exactly.

@@ -60,6 +60,13 @@ class CylinderScenario:
     # depends on the preconditioner.
     direct_solver: bool = True
 
+    # ECS bounding-box thickness (µm) beyond the cylinder, in every direction.
+    # Smaller = grounded outer wall is closer to the membrane → more current
+    # shortcuts through ECS to ground without spreading axially → smaller V_m
+    # response (less cable-like). Larger = closer to NEURON's V_e=0-at-membrane
+    # assumption. None = default heuristic (max(10, 2*radius)).
+    ecs_pad_um: float | None = None
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -129,14 +136,15 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
 
     # Mesh
     n_axial = scenario.n_axial_override if scenario.n_axial_override else int(scenario.L_um / 10.0)
+    ecs_pad = scenario.ecs_pad_um if scenario.ecs_pad_um is not None else max(10.0, 2 * scenario.radius_um)
     spec = CylinderMeshSpec(
         L_um=scenario.L_um,
         radius_um=scenario.radius_um,
-        ecs_pad_um=max(10.0, 2 * scenario.radius_um),
+        ecs_pad_um=ecs_pad,
         n_axial=n_axial,
         n_lateral=scenario.n_lateral,
     )
-    print(f"[FEM mesh] n_axial={n_axial}, n_lateral={scenario.n_lateral}")
+    print(f"[FEM mesh] n_axial={n_axial}, n_lateral={scenario.n_lateral}, ecs_pad={ecs_pad}µm")
     mesh_stem = work_dir / "cyl"
     mesh_path = cylinder_to_xdmf(spec, mesh_stem)
 
