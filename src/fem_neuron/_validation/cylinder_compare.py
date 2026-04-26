@@ -256,6 +256,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         t_s=recorder.t_s.copy(),
         x_um=scenario.sample_x_um.copy(),
         V_m_xt_V=recorder.v_m_xt_V.copy(),
+        extra={
+            "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
+            "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+        },
     )
 
 
@@ -309,22 +313,34 @@ def _locate_membrane_dofs_along_axis(
 
 
 class _PhiMRecorder:
-    """Stores phi_m_prev[sample_dofs] each timestep."""
+    """Stores phi_m_prev, phi_i, and phi_e at sample_dofs each timestep.
+
+    phi_m_prev = phi_i - phi_e is the "membrane potential" cgx exposes; we
+    also record phi_i and phi_e separately so the user can see how much of
+    V_m is contributed by phi_e being non-zero (the violation of NEURON's
+    cable assumption that V_e ≡ 0).
+    """
 
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int):
         self.problem = problem
         self.sample_dofs = sample_dofs
         self.n_steps = n_steps
+        n_x = len(sample_dofs)
         # +1 to include t=0 initial condition
         self.t_s = np.zeros(n_steps + 1, dtype=np.float64)
-        self.v_m_xt_V = np.zeros((len(sample_dofs), n_steps + 1), dtype=np.float64)
+        self.v_m_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
+        self.phi_i_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
+        self.phi_e_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
         self._step_idx = 0
         # Record the initial condition at t=0
         self._record(t_s=0.0)
 
     def _record(self, t_s: float):
+        p = self.problem
         self.t_s[self._step_idx] = t_s
-        self.v_m_xt_V[:, self._step_idx] = self.problem.phi_m_prev.x.array[self.sample_dofs]
+        self.v_m_xt_V[:, self._step_idx] = p.phi_m_prev.x.array[self.sample_dofs]
+        self.phi_i_xt_V[:, self._step_idx] = p.wh[0][p.N_ions].x.array[self.sample_dofs]
+        self.phi_e_xt_V[:, self._step_idx] = p.wh[1][p.N_ions].x.array[self.sample_dofs]
         self._step_idx += 1
 
     def __call__(self, step_i: int, t_s: float):
