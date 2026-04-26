@@ -277,11 +277,14 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
 
-    # Locate sample DOFs on the membrane closest to each (radius, 0, z_target)
+    # Locate sample DOFs on the membrane closest to each (radius, 0, z_target).
+    # sample_x_um is in cable coordinates [0, L_um] (NEURON convention: 0 = sec(0)),
+    # but the FEM mesh has the cable centered at z=0. Convert before locating.
+    sample_z_um_fem = scenario.sample_x_um - scenario.L_um / 2.0
     sample_dofs = _locate_membrane_dofs_along_axis(
         problem.phi_m_prev.function_space,
         problem,
-        scenario.sample_x_um,
+        sample_z_um_fem,
         radius_um=scenario.radius_um,
     )
 
@@ -375,25 +378,47 @@ def _locate_ecs_dofs_at_probes(
     problem,
     probe_xyz_um: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Find ECS phi_e DOFs nearest each (x,y,z) probe (microns).
+    """Find ECS-INTERIOR phi_e DOFs nearest each (x,y,z) probe (microns).
 
-    Returns (probe_dofs, probe_xyz_actual_um) — the DOF index into
-    `problem.wh[1][N_ions].x.array` and the actual (snapped) position
-    of that DOF in microns, so callers can confirm the probe landed
-    in mesh.
+    Restricted to DOFs that sit on ECS-tagged cells AND are not on
+    membrane facets. Reading `wh[1][N_ions].x.array` at any other DOF
+    is unsafe: cgx's underlying Function is on the full mesh, with
+    multiphenicsx restriction meaning ICS-side DOFs hold stale/
+    uninitialized values (typically 0) and membrane DOFs hold the
+    membrane-side phi_e — which is much larger than the ECS bulk and
+    pollutes nearest-neighbour lookups close to the cell.
+
+    Returns (probe_dofs, probe_xyz_actual_um).
     """
+    import dolfinx
     phi_e_func = problem.wh[1][problem.N_ions]
     fs = phi_e_func.function_space
+    mesh = problem.mesh
+    tdim = mesh.topology.dim
+    fdim = tdim - 1
+
+    # All DOFs on ECS-tagged cells (tag 2).
+    ecs_cells = problem.subdomains.indices[problem.subdomains.values == 2]
+    ecs_dofs = dolfinx.fem.locate_dofs_topological(fs, tdim, ecs_cells)
+
+    # Exclude DOFs on membrane facets (tag 4) — those hold the membrane-side
+    # phi_e which is well-defined but discontinuous with bulk ECS.
+    membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
+    membrane_dofs = dolfinx.fem.locate_dofs_topological(fs, fdim, membrane_facets)
+    ecs_only_dofs = np.setdiff1d(ecs_dofs, membrane_dofs)
+
     dof_coords_m = fs.tabulate_dof_coordinates()  # in meters
+    candidate_coords = dof_coords_m[ecs_only_dofs]
+
     probe_xyz_m = probe_xyz_um * 1e-6
     n_probes = probe_xyz_um.shape[0]
     dofs = np.zeros(n_probes, dtype=np.int32)
     actual_um = np.zeros((n_probes, 3), dtype=np.float64)
     for i in range(n_probes):
-        d2 = np.sum((dof_coords_m - probe_xyz_m[i]) ** 2, axis=1)
-        best = int(np.argmin(d2))
-        dofs[i] = best
-        actual_um[i] = dof_coords_m[best] * 1e6
+        d2 = np.sum((candidate_coords - probe_xyz_m[i]) ** 2, axis=1)
+        best_local = int(np.argmin(d2))
+        dofs[i] = int(ecs_only_dofs[best_local])
+        actual_um[i] = candidate_coords[best_local] * 1e6
     return dofs, actual_um
 
 
