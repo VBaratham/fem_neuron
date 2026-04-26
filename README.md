@@ -20,10 +20,10 @@ This is a research-quality replacement for V_e accuracy, not a production-speed 
 
 | Milestone | Status | Headline result |
 |---|---|---|
-| M1: passive cylinder | ✅ done | V_m matches analytic cable + NEURON to within ~4 mV gap (explained by KNP-EMI Cl-accumulation absorbing ~20% of I_inj) |
+| M1: passive cylinder | ✅ done | V_m at sec(0) matches NEURON to within 0.3 mV (with M3.5 graded mesh + 2 mm box). The previously-reported "4 mV gap explained by KNP-EMI Cl accumulation" was largely numerical (coarse staircase mesh + small box). |
 | M2: minimal `h` shim | ✅ done | `from fem_neuron import h` produces *exact* equivalence to the direct API (acceptance test: 0.0000 mV diff) |
 | M3: HH single compartment | ✅ done | Action potential peaks/AHP match NEURON to ~2-3 mV when reversal potentials are aligned |
-| M3.5: graded ECS mesh + V_e validation | 🚧 in progress | Found and patched a cgx Dirichlet-BC bug (concentration pins at the wall corrupting phi_e). Patched FEM V_e now shows correct radial decay shape vs LSA, ~5× magnitude gap left from finite-box geometry — addressing via gmsh size-field for mm-scale boxes |
+| M3.5: graded ECS mesh + V_e validation | 🚧 in progress | gmsh-based graded mesh shipped (`fem_neuron.mesh.cylinder_graded`). With ecs_pad=1000 µm, FEM-direct V_e tracks LSA-on-FEM-i_mem within 10-20% across r=6 µm to 900 µm. Residual ~3× gap to LSA-on-NEURON-i_mem under investigation. |
 
 Currently supported NEURON-style API: single `h.Section()`, `pas` and `hh` mechanisms, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
 
