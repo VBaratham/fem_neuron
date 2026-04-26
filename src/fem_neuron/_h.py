@@ -403,6 +403,24 @@ class _HFacade:
         # NEURON's `pas.g` is in S/cm² → R_m in Ω·cm² is 1/g
         Rm_ohm_cm2 = 1.0 / sec._pas_g if sec._pas_g > 0 else float("inf")
 
+        # NEURON's IClamp at sec(x) injects current into segment containing x.
+        # With nseg=N, that segment occupies a fraction 1/N of the cable. We
+        # mirror that here so M3's whole-compartment injection (nseg=1) covers
+        # the full cylinder, and longer cables with nseg>>1 inject narrowly.
+        inj_extent_norm = 1.0 / max(1, int(sec.nseg))
+
+        # Mesh-resolution heuristic. We want cells roughly isotropic and small
+        # enough to resolve the cylinder. Lateral cell size is fixed by
+        # n_lateral=10 over a box of width 2*(R + ecs_pad) where ecs_pad
+        # defaults to max(10, 2R) in cylinder_to_xdmf. So lateral cells are
+        # ~3-7 µm. Match that axially with a floor of 4 cells (so very short
+        # compartments like M3's 20 µm sphere-equivalent don't get under-
+        # resolved at n_axial=2).
+        n_axial_override = max(4, int(round(sec.L / 5.0)))
+
+        # If the user set hh.ena/ek, propagate; cgx will use Nernst by default
+        # otherwise. (Honouring per-segment overrides is M3-extension territory.)
+
         scenario_kwargs = dict(
             L_um=sec.L,
             diam_um=sec.diam,
@@ -416,9 +434,10 @@ class _HFacade:
             sample_x_norm=sample_x_norm,
             I_inj_nA=iclamp.amp if iclamp else 0.0,
             inj_x_norm=iclamp._segment.x if iclamp else 0.0,
-            inj_extent_norm=0.10,
+            inj_extent_norm=inj_extent_norm,
             direct_solver=False,
             mechanism=mechanism,
+            n_axial_override=n_axial_override,
         )
         scenario = CylinderScenario(**scenario_kwargs)
 
