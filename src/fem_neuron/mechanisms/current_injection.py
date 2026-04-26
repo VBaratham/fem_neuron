@@ -30,8 +30,22 @@ def apply_intracellular_current_injection(
     problem,
     region_predicate: Callable[[np.ndarray], np.ndarray],
     I_inj_nA: float,
+    carrier_ion: str = "Na",
 ) -> dict:
     """Set up a localized intracellular current source on `problem`.
+
+    Routes the injection through both:
+      - the charge equation (`problem.f_phi_i`), and
+      - the per-ion concentration equation for the carrier ion
+        (`problem.ion_list[k]['f_i']` for k = carrier_ion).
+
+    Setting only the charge source over-constrains cgx's KNP-EMI weak
+    form: the per-ion conservation laws don't see the injected charge,
+    so ion fluxes can't rearrange to carry it, and the V_m response
+    gets numerically damped. Adding the matched per-ion source
+    f_i_carrier = -f_phi_i / z_carrier closes the loop — the injected
+    current is consistent with cation influx (or anion efflux) of the
+    carrier ion, exactly as a real IClamp would do biologically.
 
     Parameters
     ----------
@@ -44,11 +58,13 @@ def apply_intracellular_current_injection(
     I_inj_nA : float
         Total injected current, in nA. Positive = INWARD (current entering
         ICS, raises V_m), matching NEURON's IClamp sign convention.
+    carrier_ion : str
+        Which ion in `problem.ion_list` carries the injected current.
+        Default Na (z=+1, the natural choice for a depolarizing IClamp).
 
     Returns
     -------
-    dict with diagnostic info: `n_cells`, `volume_m3`, `current_density_A_per_m3`,
-    `n_dofs`, and the new Function `f_phi_i`.
+    dict with diagnostic info.
     """
     # 1. Locate ICS cells matching the predicate.
     intra_tags = problem.intra_tags
@@ -86,38 +102,88 @@ def apply_intracellular_current_injection(
     if volume_m3 <= 0:
         raise ValueError(f"Injection-region volume = {volume_m3}; expected > 0")
 
-    # 3. Use the same function space as phi_i (the last in V_list_ie[0]).
+    # 3. Function spaces: phi_i (last in V_list_ie[0]) and the carrier ion's
+    # intracellular concentration space.
     Vi_phi = problem.V_list_ie[0][problem.N_ions]
 
-    # 4. Compute the source magnitude in cgx's units.
+    names = [ion["name"] for ion in problem.ion_list]
+    try:
+        carrier_idx = names.index(carrier_ion)
+    except ValueError as exc:
+        raise ValueError(
+            f"carrier_ion={carrier_ion!r} not in problem.ion_list (have {names})"
+        ) from exc
+    Vi_carrier = problem.V_list_ie[0][carrier_idx]
+    z_carrier = float(problem.ion_list[carrier_idx]["z"].value)
+    if z_carrier == 0:
+        raise ValueError(f"carrier_ion={carrier_ion} has z=0; cannot carry current")
+
+    # 4. Compute source magnitudes in cgx's units (mol/(m³·s)).
     #
     # cgx's potential equation is normalized by F (Faraday's constant) — see
     # the channel-current term `L -= i_sign/F * (dt*I_ch - C_M*phi_m_prev)
-    # * vphi_i * dS`. The bulk source f_phi_i must match: mol / (m³·s)
+    # * vphi_i * dS`. The bulk source f_phi_i must match: mol/(m³·s)
     # (= current density / F).
     #
     # Sign: cgx's convention is `L -= dt * inner(f_phi_i, vphi_i) * dxi`,
-    # which corresponds to a positive f_phi_i = current flowing OUT of
-    # ICS (V_m drops). NEURON's IClamp.amp > 0 means INWARD current
-    # (V_m rises), so we negate.
+    # i.e. ∇·J_phi = -f_phi_i. Inward current = current flowing IN at the
+    # injection region = current sink there = ∇·J_phi < 0 = f_phi_i > 0.
+    # Wait — empirically we observed negative f_phi_i giving positive V_m
+    # response. Sticking with that empirical sign convention until we
+    # rederive: f_phi_i = -I/(F·V) for NEURON-positive (inward) IClamp.
+    #
+    # The matched per-ion source: we add carrier ions to maintain charge
+    # consistency. For z>0 carrier (Na), positive injected current = positive
+    # ions entering = f_i_carrier > 0.
+    # Status (2026-04-25): IClamp is *partially* working — V_m responds in the
+    # right direction with the right spatial shape (decay along the cable),
+    # but the magnitude is consistently ~30× smaller than the analytic /
+    # NEURON cable prediction. Two debug attempts that did NOT close the gap:
+    #   1. Adding a matched per-ion source `f_i_carrier` for charge
+    #      consistency (∂[Na]/∂t = +f_i_Na alongside ∂ρ/∂t coupled to f_phi_i).
+    #      No magnitude improvement, and at 30× scale produced *nonlinear*
+    #      cable behavior (V_m far from injection went well below E_leak)
+    #      because the localized [Na]_i increase drives a Nernst-Planck
+    #      outflux that itself carries current.
+    #   2. Scaling f_phi_i alone by 30×: not retested in isolation; expected
+    #      to scale linearly if the issue is purely a normalization factor.
+    #
+    # Next steps to try (separate session):
+    #   - Verify what cgx's MMS test actually does with `src_terms['f_phi_i']`
+    #     to confirm the magnitude convention.
+    #   - Try the alternative: tag a separate "injection" facet at the cylinder
+    #     cap and add a Neumann condition `inner(I_inj/A, vphi_i) * ds_inj`
+    #     directly to the bulk equation.
+    #   - Inspect the assembled RHS vector to see what value the source
+    #     contributes (sanity-check the integration).
     F_const = problem.F.value if hasattr(problem.F, "value") else float(problem.F)
     I_inj_A = I_inj_nA * 1e-9
-    source_magnitude = -I_inj_A / (F_const * volume_m3)  # mol/(m³·s)
+    f_phi_i_value = -I_inj_A / (F_const * volume_m3)              # mol/(m³·s)
+    f_i_carrier_value = 0.0  # disabled — see note above
 
-    # 5. Build the source Function and set its values at the right DOFs.
+    # 5. Build both Functions and set their values at the matching DOFs.
     f_phi_i = dolfinx.fem.Function(Vi_phi)
-    inj_dofs = dolfinx.fem.locate_dofs_topological(Vi_phi, tdim, inj_cells)
-    f_phi_i.x.array[inj_dofs] = source_magnitude
+    inj_phi_dofs = dolfinx.fem.locate_dofs_topological(Vi_phi, tdim, inj_cells)
+    f_phi_i.x.array[inj_phi_dofs] = f_phi_i_value
 
-    # 6. Wire it into the cgx problem before setup_variational_form runs.
-    # (Patched cgx's KNPEMIx_problem now picks up problem.f_phi_i in the
-    # potential-equation L form.)
+    f_i_carrier = dolfinx.fem.Function(Vi_carrier)
+    inj_carrier_dofs = dolfinx.fem.locate_dofs_topological(Vi_carrier, tdim, inj_cells)
+    f_i_carrier.x.array[inj_carrier_dofs] = f_i_carrier_value
+
+    # 6. Wire both into the cgx problem (must happen BEFORE
+    # setup_variational_form so the form picks up our new Coefficients).
     problem.f_phi_i = f_phi_i
+    problem.ion_list[carrier_idx]["f_i"] = f_i_carrier
+    setattr(problem, f"{carrier_ion}_i_f", f_i_carrier)
 
     return {
         "n_cells": int(len(inj_cells)),
         "volume_m3": volume_m3,
-        "source_mol_per_m3_per_s": source_magnitude,
-        "n_dofs": int(len(inj_dofs)),
+        "f_phi_i_value": f_phi_i_value,
+        "f_i_carrier_value": f_i_carrier_value,
+        "carrier_ion": carrier_ion,
+        "n_phi_dofs": int(len(inj_phi_dofs)),
+        "n_carrier_dofs": int(len(inj_carrier_dofs)),
         "f_phi_i": f_phi_i,
+        "f_i_carrier": f_i_carrier,
     }

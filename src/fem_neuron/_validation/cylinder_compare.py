@@ -192,7 +192,8 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         print(
             f"[FEM IClamp] {diag['n_cells']} ICS cells in [{z_lo*1e6:.1f}, "
             f"{z_hi*1e6:.1f}] µm, V={diag['volume_m3']*1e18:.1f} µm³, "
-            f"src={diag['source_mol_per_m3_per_s']:.3e} mol/(m³·s)"
+            f"f_phi_i={diag['f_phi_i_value']:.3e}, "
+            f"f_i_{diag['carrier_ion']}={diag['f_i_carrier_value']:.3e} (mol/(m³·s))"
         )
 
     leak = PassiveLeak(
