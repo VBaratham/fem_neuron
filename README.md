@@ -17,11 +17,14 @@ This is a research-quality replacement for V_e accuracy, not a production-speed 
 ## Status
 
 **Early development — M3 done.**
-- M1: Single passive cylinder matches analytic cable theory and NEURON within expected 3D-vs-cable physics differences (residual ~6 mV gap explained by KNP-EMI ion dynamics; not a bug).
-- M2: `from fem_neuron import h` shim drives the FEM stack through the NEURON Python API. Acceptance test confirms the shim produces *identical* V_m to the direct API (exact match).
-- M3: HH single-compartment action potential matches NEURON to ~2-3 mV on peaks and AHPs.
 
-Currently supported NEURON-style API: single `h.Section()`, `pas` and `hh` mechanisms, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
+| Milestone | Status | Headline result |
+|---|---|---|
+| M1: passive cylinder | ✅ done | V_m matches analytic cable + NEURON to within 3D-vs-cable physics gap (~6 mV systematic, explained by KNP-EMI ion dynamics) |
+| M2: minimal `h` shim | ✅ done | `from fem_neuron import h` produces *exact* equivalence to the direct API (acceptance test: 0.0000 mV diff) |
+| M3: HH single compartment | ✅ done | Action potential peaks/AHP match NEURON to ~2-3 mV when reversal potentials are aligned |
+
+Currently supported NEURON-style API: single `h.Section()`, `pas` and `hh` mechanisms, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
 
 The roadmap: branched morphology + SWC ingest + `Import3d_*` HOC wrappers at M4, arbitrary `.mod` files at M6, full HOC-based models drop-in at M6.5, synapses at M7, BBP cell validation at M8. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) for full milestone descriptions, the progress log, and what's explicitly *not* planned.
 
