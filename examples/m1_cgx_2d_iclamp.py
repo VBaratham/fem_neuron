@@ -39,6 +39,10 @@ def main():
     )
     cfg_dict = yaml.safe_load(src_cfg.read_text())
     cfg_dict["dirichlet_bcs"] = True
+    # Run for ~5 ms instead of 250 µs so the system has time to reach
+    # a quasi-steady-state response to the IClamp.
+    cfg_dict["dt"] = 5e-5
+    cfg_dict["time_steps"] = 100
     tmpdir = Path(tempfile.mkdtemp())
     out_cfg = tmpdir / "cfg.yaml"
     out_cfg.write_text(yaml.safe_dump(cfg_dict))

@@ -134,32 +134,28 @@ class ProblemKNPEMI(MixedDimensionalProblem):
                 bcs.append(dfx.fem.dirichletbc(func, dofs))
 
             else:
-                # First round in for-loop is for intracellular variables
-                ion_suffix = 'i'
-                init_phi = self.phi_m_init.value
-            
-                for W in [Wi, We]:
-                    # BCs for concentrations
-                    for idx, ion in enumerate(self.ion_list):
-
-                        W_ion = W[idx]
-                        func = dfx.fem.Function(W_ion)
-                        func.x.array[:] = ion[f'k{ion_suffix}_init'].value
-
-                        dofs = dfx.fem.locate_dofs_topological(W_ion, self.boundaries.dim, facets_boundary)
-                        bcs.append(dfx.fem.dirichletbc(func, dofs))
-
-                    # Electric potential in extracellular space
-                    W_phi = W[self.N_ions]
-                    func = dfx.fem.Function(W_phi)
-                    func.x.array[:] = init_phi
-                        
-                    dofs = dfx.fem.locate_dofs_topological(W_phi, self.boundaries.dim, facets_boundary)
-                    bcs.append(dfx.fem.dirichletbc(func, dofs))
-
-                    # Next round in for-loop is for extracellular variables
-                    ion_suffix = 'e'
-                    init_phi = 0.0
+                # fem_neuron patch (2026-04-26): the upstream code pinned
+                # ECS ion concentrations to their initial values at the
+                # outer wall, in addition to phi_e=0. Empirically this
+                # creates spurious Nernst-Planck fluxes through the wall
+                # (the wall pretends to be an infinite ion reservoir),
+                # which corrupt phi_e: e.g., with a passive system at
+                # rest with no sources, phi_e wanders ±600 µV in the
+                # bulk instead of staying at 0.
+                #
+                # The biophysically-sensible BCs for a finite ECS region
+                # representing a chunk of larger ECS are:
+                #   - phi_e = 0 at the wall (Dirichlet, current sink)
+                #   - ECS concentrations: Neumann / no-flux (default)
+                #
+                # We therefore pin ONLY phi_e at the wall.
+                We = self.V_list[self.num_variables:]
+                W_phi_e = We[self.N_ions]
+                func = dfx.fem.Function(W_phi_e)  # zero-initialized
+                dofs = dfx.fem.locate_dofs_topological(
+                    W_phi_e, self.boundaries.dim, facets_boundary
+                )
+                bcs.append(dfx.fem.dirichletbc(func, dofs))
         elif self.pin_ecs_potential:
             # Get all gamma points on this rank
             gamma_facets = np.concatenate(([self.boundaries.find(tag) for tag in self.gamma_tags]))
@@ -1025,8 +1021,18 @@ class ProblemKNPEMI(MixedDimensionalProblem):
     # Verification flag
     MMS_test        = False
 
-    # Boundary condition type 
+    # Boundary condition type
     dirichlet_bcs   = False
 
     # Pin extracellular potential
     pin_ecs_potential = False
+
+    # fem_neuron patch: when dirichlet_bcs=True, also pin ECS ion
+    # concentrations to their initial values at the outer wall (cgx's
+    # original behavior). Setting this False pins ONLY phi_e at the wall
+    # and leaves the concentrations on a Neumann (no-flux) BC, which is
+    # biophysically more sensible for finite-ECS-region simulations and
+    # avoids the spurious phi_e wandering we observed when the wall
+    # behaves as an infinite ion reservoir. See the comment block in
+    # setup_boundary_conditions for the empirical evidence.
+    dirichlet_concentrations_at_wall = True

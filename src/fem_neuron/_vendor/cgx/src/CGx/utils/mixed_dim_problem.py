@@ -211,6 +211,12 @@ class MixedDimensionalProblem(ABC):
         if 'dirichlet_bcs' in config:
             self.dirichlet_bcs: bool = config['dirichlet_bcs']
 
+        # fem_neuron patch: optionally skip the ECS-concentration Dirichlet
+        # pins at the outer wall (only effective when dirichlet_bcs=True).
+        # See KNPEMIx_problem.py default block for rationale.
+        if 'dirichlet_concentrations_at_wall' in config:
+            self.dirichlet_concentrations_at_wall: bool = config['dirichlet_concentrations_at_wall']
+
         # Verification test flag
         if 'MMS_test' in config: 
             self.MMS_test = True

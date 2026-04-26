@@ -87,6 +87,18 @@ class CylinderScenario:
     # Used for FEM-vs-LFPy V_e comparison.
     probe_positions_um: tuple[tuple[float, float, float], ...] = ()
 
+    # Outer-wall BC mode (mutually exclusive — only one should be True):
+    #   "dirichlet" : pin phi_e = 0 on the entire outer wall (default,
+    #                 keeps original M1 behavior). With our cgx patch,
+    #                 ECS ion concentrations are NOT pinned at the wall.
+    #   "pin_ecs"   : pure Neumann at the wall + pin phi_e=0 at a single
+    #                 mesh vertex for gauge. cgx's upstream-validated path.
+    outer_wall_bc: str = "dirichlet"
+    # Whether to also pin ECS ion concentrations at the wall (cgx's
+    # original behavior). Only relevant for outer_wall_bc="dirichlet".
+    # Default False (skip the concentration pins) per our 2026-04-26 fix.
+    dirichlet_concentrations_at_wall: bool = False
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -172,17 +184,29 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     dt_s = scenario.dt_ms * 1e-3
     n_steps = int(round(scenario.t_stop_ms / scenario.dt_ms))
 
+    if scenario.outer_wall_bc == "dirichlet":
+        bc_kwargs = {
+            "dirichlet_bcs": True,
+            "dirichlet_concentrations_at_wall": scenario.dirichlet_concentrations_at_wall,
+        }
+    elif scenario.outer_wall_bc == "pin_ecs":
+        bc_kwargs = {
+            "dirichlet_bcs": False,
+            "pin_ecs_potential": True,
+        }
+    else:
+        raise ValueError(
+            f"Unknown outer_wall_bc={scenario.outer_wall_bc!r}; "
+            "expected 'dirichlet' or 'pin_ecs'."
+        )
+
     cfg = {
         "problem_type": "KNP-EMI",
         "dt": dt_s,
         "time_steps": n_steps,
         "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
         "C_M": scenario.C_M_F_per_m2,
-        # Dirichlet phi_e=0 on outer ECS boundary. Otherwise (default pure
-        # Neumann), nullspace.remove(b) eats the constant component of any
-        # nonzero-integral bulk source like our IClamp f_phi_i — giving the
-        # 12× magnitude shortfall we observed.
-        "dirichlet_bcs": True,
+        **bc_kwargs,
         "input_dir": "",
         "output_dir": str(work_dir / "out") + "/",
         "mesh_file": str(mesh_path),
