@@ -116,8 +116,17 @@ def record_neuron_segment_imem(sections) -> tuple[SegmentImemRecording, list]:
     SegmentImemRecording with the actual current arrays.
 
     Uses NEURON's fast i_membrane facility (`cvode.use_fast_imem(1)`) which
-    exposes `seg._ref_i_membrane_` in mA/cm². We multiply by segment
-    surface area to convert to nA at finalization time.
+    exposes `seg._ref_i_membrane_` as the **per-segment total transmembrane
+    current in nA** (not mA/cm² density — that's the regular `i_membrane`
+    without the trailing underscore). We record it directly in nA; no
+    area multiplication needed.
+
+    Bug history: this function previously multiplied by segment area in
+    cm² (treating the value as mA/cm²), inflating NEURON's i_mem by a
+    factor of (area * 1e6) ≈ 3 for our typical M1 segments. That made
+    LSA(NEURON_imem) ~3× larger than reality, which in turn inflated
+    the apparent FEM-vs-LSA gap. Caught 2026-04-26 evening by comparing
+    integrated transmembrane current across the cable to I_inj.
     """
     from neuron import h
 
@@ -125,7 +134,7 @@ def record_neuron_segment_imem(sections) -> tuple[SegmentImemRecording, list]:
     cvode.use_fast_imem(1)
 
     p1_all, p2_all = [], []
-    vec_handles = []                  # (h.Vector, area_cm2) per segment
+    vec_handles = []                  # h.Vector per segment (already in nA)
     for sec in sections:
         p1, p2 = _segment_endpoints_um(sec)
         p1_all.append(p1)
@@ -133,8 +142,7 @@ def record_neuron_segment_imem(sections) -> tuple[SegmentImemRecording, list]:
         for seg in sec:
             v = h.Vector()
             v.record(seg._ref_i_membrane_)
-            area_cm2 = seg.area() * 1e-8           # NEURON area() µm² → cm²
-            vec_handles.append((v, area_cm2))
+            vec_handles.append(v)
 
     p1_um = np.vstack(p1_all)
     p2_um = np.vstack(p2_all)
@@ -155,9 +163,9 @@ def finalize_neuron_recording(
     t_ms = np.asarray(t_vec.to_python(), dtype=np.float64)
     n_t = len(t_ms)
     imem_nA = np.zeros((n_seg, n_t), dtype=np.float64)
-    for k, (v, area_cm2) in enumerate(vec_handles):
-        # i_membrane_ is mA/cm² → nA via × area_cm2 [cm²] × 1e6 [nA/mA]
-        imem_nA[k, :len(v)] = np.asarray(v.to_python()) * area_cm2 * 1e6
+    for k, v in enumerate(vec_handles):
+        # i_membrane_ from fast_imem is per-segment total current in nA.
+        imem_nA[k, :len(v)] = np.asarray(v.to_python())
     return SegmentImemRecording(
         t_ms=t_ms,
         p1_um=rec.p1_um,
