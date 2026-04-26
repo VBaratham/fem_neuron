@@ -85,24 +85,37 @@ Tiers 0–8:
 
 ## Milestones
 
+**Goal of "drop-in" replacement:** support the NEURON Python API broadly enough that real published models — including HOC-based ones, with arbitrary NMODL channels and synaptic networks — can swap `from neuron import h` to `from fem_neuron import h` with at most a thin compatibility-layer port. Realistic phasing below; some milestones are deep and may slip into v2.
+
 - **M0 — scaffolding.** Package layout, settings, conftest, CI hooks. (in progress)
 - **M1 — passive cylinder.** SWC loader for a straight cylinder → mesh → FEM solver for the EMI system with passive membrane → record V_m → compare with analytic and NEURON.
 - **M2 — `h` shim, minimal.** `h.Section`, `h.IClamp`, `h.finitialize`, `h.continuerun`, `seg.v`, `h.Vector().record(seg._ref_v)`. Enough to run the M1 test from a NEURON-style script.
 - **M3 — HH single compartment.** Hand-ported HH channel as a per-facet ODE bound to membrane BC. Validate AP shape.
-- **M4 — branched passive.** SWC → branched mesh, multi-section topology.
+- **M4 — branched passive + SWC ingest.** SWC → branched mesh, multi-section topology, `Section.connect()`. Includes a **`fem_neuron.morphology.load_swc()`** Python API and **`Import3d_*` HOC-compatibility wrappers** (`h.Import3d_SWC_read`, `h.Import3d_GUI`, `h.Import3d_Neurolucida3`) that delegate to it — covers the most common HOC-based morphology-loading pattern in published Python-NEURON scripts.
 - **M4.5 — Performance pass (formerly part of M8).** Iterative solver (preconditioned CG/GMRES instead of MUMPS direct), MPI parallelism, body-fitted graded meshes. **Required before M5+** because realistic morphologies have 10M+ DOFs and the naive direct-solver approach scales as O(n^1.5) — an M5 sim with realistic Mainen+Sejnowski morphology would take ~5 days per run on a single core with our current setup. See "Performance parity with NEURON" entry under "Future work" for the cost analysis and stacked optimization roadmap.
 - **M5 — Mainen & Sejnowski.** More hand-ported channels (Na, K, Ca, KCa, ...), section-specific channel densities. Requires M4.5 perf work to be tractable.
-- **M6 — NMODL parser.** BlueBrain `nmodl` package → Python/UFL codegen for KINETIC + DERIVATIVE blocks.
-- **M7 — Blue Brain validation.**
-- **M8 — Further performance.** Anything left after M4.5: tuning preconditioners for KNP-EMI specifically, exploring ImplicitExplicit time stepping, GPU offload via PETSc.
+- **M6 — Arbitrary NMODL.** BlueBrain `nmodl` package → Python/UFL codegen for `BREAKPOINT` / `DERIVATIVE` / `KINETIC` blocks. Critical for "drop-in" — every published cell model ships custom .mod files. Coverage targets, in priority order:
+  1. `DERIVATIVE` blocks with `solve method cnexp` (the bulk of HH-style channels).
+  2. `BREAKPOINT` with conductance + reversal pattern (passive-like + simple voltage-dependent).
+  3. `KINETIC` blocks (chemical reaction systems, e.g., Ca buffering / pumps).
+  4. POINT_PROCESS mechanisms (synapses, IClamp variants).
+  Some NMODL features stay deliberately unsupported (random number streams, certain low-level macros).
+- **M7 — Synapses (ExpSyn, NetStim, NetCon).** Event-driven point processes. NetCon connects a "source" (typically a section's V_m crossing a threshold) to a "target" (a synapse on another section), with weight + delay. NetStim is a stochastic spike generator. ExpSyn is a single-pole conductance-based synapse. Together these unlock 2-cell and small-network simulations — the realistic upper bound for what 3D EMI can compute, since EMI for full networks is HPC-scale (see perf section). Implementation: a small event queue running on the timestep grid; synaptic conductance enters as an extra term in the membrane current via a new `IonicModel` subclass.
+- **M8 — Blue Brain single-cell validation.** End-to-end test: take a published Hay/BBP cell model (HOC + NMODL + morphology), port via M6+M4 layers, run on FEM, compare V_m + V_e against NEURON.
+- **M9 — Further performance.** Anything left after M4.5: tuning preconditioners for KNP-EMI specifically, exploring IMEX time stepping, GPU offload via PETSc.
+
+**Out-of-scope-for-v1, but on the radar:**
+- **Full HOC interpreter.** Implementing a HOC interpreter from scratch is genuinely a small-language-runtime project (HOC is dynamically-typed with templates, file I/O, etc.). For v1 we cover HOC-loaded morphologies via `Import3d_*` wrappers (M4) — that handles the bulk of "modern" published Python+HOC hybrid scripts. Models that build sections in custom HOC code (e.g., legacy template-based cell builders) will need manual translation. A practical alternative we may explore later: a **HOC → Python conversion helper** that uses real NEURON to parse HOC, walks the resulting Section tree, and emits equivalent Python-NEURON code that runs in our shim.
+- **Full network simulation.** ParallelContext / 100s+ of cells coupled via NetCon. Out of scope on compute alone — see perf discussion. We may compute small networks (2-10 cells) at M7+; large networks should stay in NEURON.
 
 ## Future work / known gaps
 
 Tracked here so we don't lose them:
 
-- **NMODL parsing.** Currently hand-ported channels; eventually parse arbitrary `.mod` files using BlueBrain's [`nmodl`](https://github.com/BlueBrain/nmodl) Python package and codegen Python/UFL from the AST. Required for any real "drop-in" use.
-- **API completeness.** Initial `h` shim is intentionally minimal. Items not yet implemented: `NetCon`, `NetStim`, `ExpSyn` and other point-process synapses, `SEClamp`, `APCount`, `h.load_file`, `h.xopen` (HOC interp), `Vector` arithmetic, `cvode` (variable timestep), `ParallelContext`.
-- **Morphology formats.** Only SWC for v0. Add: `.asc` (Neurolucida), `.hoc` morphology, NeuroMorpho.org loaders.
+- **NMODL parsing — promoted to milestone M6.** Critical for drop-in. Hand-ported channels are a temporary stopgap.
+- **Synapses + event-driven point processes — promoted to milestone M7.** ExpSyn, NetStim, NetCon. Unlocks small-network simulation (the realistic ceiling for 3D EMI).
+- **API completeness.** Initial `h` shim is intentionally minimal. Items not yet implemented but tracked for later milestones: `SEClamp`, `APCount`, `h.xopen` (HOC interp — out of scope for v1), `Vector` arithmetic, `cvode` (variable timestep — likely never), `ParallelContext` (M9 perf).
+- **Morphology formats.** SWC at M4 with `Import3d_*` HOC-compat wrappers. Add later: `.asc` (Neurolucida) — straightforward Python parser; NeuroMorpho.org loaders — wrap a downloader; `.hoc` cell templates — best handled via the HOC→Python conversion helper rather than runtime interpretation.
 - **Mesh quality.** SWC point-and-radius geometry has discontinuous radius changes and sharp branch junctions; need smoothing to get a watertight surface mesh suitable for FEM. Use existing SWC→surface tools and document quality metrics. The current `cylinder_to_xdmf` uses a stair-stepped boundary (locator-based marking on a structured tet box). Sufficient for tier-0/1 cable-equation validation; replace with smooth-boundary gmsh or AMS output before tier-5+. Track convergence: refine `n_lateral`/`n_axial` and confirm V_m RMSE → 0.
 - **Extracellular boundary conditions.** Initially: large bounding box with grounded outer faces. Later: more realistic options (open boundary, recording electrode geometries).
 - **Variable time stepping.** NEURON's CVODE — likely never matters for FEM where the linear solve dominates; defer.

@@ -55,29 +55,40 @@ print(v_vec.to_python())               # list of V_m values, mV
 print(t_vec.to_python())               # list of times, ms
 ```
 
-### Not yet supported (raises `NotImplementedError`)
+### Not yet supported in M2, but planned for later milestones
 
-- **Multi-section / branched topology.** `Section.connect(...)` is on the M4 roadmap; today the shim accepts exactly one `Section` per simulation.
-- **Multiple IClamps.** One injection per run (M2 limitation).
-- **Mechanisms beyond `pas`.** No HH (M3), no Mainen-Sejnowski channels (M5), no NMODL parsing (M6).
-- **Synapses, NetCon, NetStim, ExpSyn.** All point processes other than IClamp are out of scope for v0.
-- **HOC interpretation.** `h.load_file()` recognizes only `stdrun.hoc` as a no-op. Anything that loads a real HOC file (cell builder scripts, `Import3d_*` HOC objects) will not work — `h.load_file("import3d.hoc")` raises `NotImplementedError`. Real HOC interpretation would be massive engineering for marginal value; if you have HOC-based morphology, port the cell-construction code to Python first (modern BluePyOpt-style scripts already do this).
-- **SWC / morphology loading.** Coming at M4 as a sibling Python module (`fem_neuron.morphology.load_swc`), not as part of `h.Import3d_*`.
-- **`h.Vector()` arithmetic / time-stepping under your own control.** Vectors here are pure recording sinks; no hooks for `cvode`, `h.frecord_init`, `Vector.play`, etc.
-- **Distributed (`ParallelContext`) simulation.** Single-process only at M2; MPI parallelism lands at M4.5.
+| Feature | Milestone | Notes |
+|---|---|---|
+| HH and other voltage-gated channels | M3, M5 | M3 hand-ports HH; M5 covers Mainen-Sejnowski (Na, K, Ca, KCa) |
+| **Arbitrary `.mod` files** | M6 | BlueBrain `nmodl` parser → codegen. Required for true drop-in. |
+| Multi-section / branched topology | M4 | `Section.connect()` |
+| **SWC morphology + `Import3d_*` HOC wrappers** | M4 | `fem_neuron.morphology.load_swc()` and `h.Import3d_SWC_read` etc. |
+| **Synapses (ExpSyn, NetStim, NetCon)** | M7 | Unlocks 2-cell + small-network simulations |
+| Multiple IClamps | M2-extension | Trivial; just need to plumb |
+| MPI parallelism | M4.5 | Required before M5 (realistic morphologies) is tractable |
+
+### Not planned for v1 — but on the radar
+
+- **Full HOC interpreter.** Implementing the HOC language at runtime is a small-language-runtime project (dynamic typing, templates, file I/O, GUI bindings). For v1 we cover the most common HOC pattern (loading SWC morphologies via `Import3d_*`) with thin Python wrappers — see M4. Models that depend on custom HOC code (template-based cell builders, HOC-side simulation control) will need manual translation. A pragmatic alternative we may build later: a **HOC → Python conversion helper** that uses real NEURON to parse the HOC, walks the resulting Section tree, and emits equivalent Python-NEURON code that runs in our shim. That gets us to "drop-in" for HOC-based models without writing an interpreter.
+- **GUI tools** (`PlotShape`, NEURON main window). Out of scope, probably forever.
+- **`cvode` (variable timestep).** Doesn't fit naturally with FEM time-stepping; FEM linear solve dominates anyway.
+- **Bit-for-bit reproduction of NEURON's RNG / random streams.** Stochastic models won't match NEURON exactly.
+- **ParallelContext / 100+-cell networks.** Out of scope on compute grounds — full 3D EMI for large networks is HPC-scale and impractical regardless of API support. Small networks (2-10 cells) at M7 are realistic.
 
 The full list of unimplemented surface lives in the docstring of `src/fem_neuron/_h.py`. Anything you call that we don't support raises `NotImplementedError` with a pointer to the project plan, so you'll get a clear signal rather than mysterious behavior.
 
-### What "drop-in" really means
+### What "drop-in" really means — long term
 
-This project is **not** trying to be a literal drop-in replacement for *every* NEURON script. NEURON has 30+ years of accumulated API. We're targeting the subset of Python NEURON usage that:
+The project's **long-term goal** is genuine drop-in for the bulk of published Python-NEURON model code, including:
+- Modern Python scripts that build geometry programmatically (Pattern 3) — works at M2.
+- HOC-based scripts that load morphology via `Import3d_*` — works at M4.
+- Arbitrary `.mod`-defined channels — works at M6.
+- Small synaptic networks (NetCon, NetStim, ExpSyn) — works at M7.
+- Published cell models from BBP / ModelDB — works at M8 (validation milestone).
 
-1. Builds geometry programmatically (Pattern 3 in NEURON terminology — single `Section()` calls + `connect`),
-2. Inserts mechanisms via `insert("name")`,
-3. Uses `IClamp` and `Vector.record` for stimulation and recording,
-4. Drives the simulation with `h.finitialize`/`h.continuerun`.
+The **short-term scope** (what works *today*, M2) is intentionally narrow — single passive cylinder, no channels, no synapses, no HOC. As milestones land, the supported surface grows.
 
-That subset covers most modern compartmental-modeling workflows that aren't tied to HOC or to the GUI. If your script does that, the swap is a one-line change. If your script depends on HOC files, GUI tools, NetCon-based synapse networks, or arbitrary NMODL channels, you'll need to either port to the supported subset (workable for many cases) or wait for milestones M3+.
+If your script depends on features in the "Not yet supported" table, you have two paths: wait for the relevant milestone, or port the affected code by hand to a supported equivalent. We'll provide migration recipes in this README as each milestone lands.
 
 ### How fast is it?
 
