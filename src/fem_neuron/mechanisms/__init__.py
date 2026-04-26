@@ -19,6 +19,7 @@ one ion (default Cl) so the membrane current density is exactly
 potentials of other ions.
 """
 
+from fem_neuron.mechanisms.current_injection import apply_intracellular_current_injection
 from fem_neuron.mechanisms.passive import PassiveLeak
 
-__all__ = ["PassiveLeak"]
+__all__ = ["PassiveLeak", "apply_intracellular_current_injection"]

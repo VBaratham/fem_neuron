@@ -33,10 +33,17 @@ class CylinderScenario:
     Rm_ohm_cm2: float = 10_000.0
     Cm_uF_cm2: float = 1.0
     e_leak_mV: float = -70.0
-    v_init_mV: float = -65.0
+    v_init_mV: float = -70.0  # default: rest at E_leak, no relaxation
     t_stop_ms: float = 30.0
     dt_ms: float = 1.0
     sample_x_norm: tuple[float, ...] = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+    # Current injection (NEURON IClamp analog). I_inj_nA == 0.0 disables it.
+    # `inj_x_norm` is the normalized axial position of the injection (0 = z=-L/2,
+    # 1 = z=+L/2); ±inj_extent_norm/2 around that defines the injection region.
+    I_inj_nA: float = 0.0
+    inj_x_norm: float = 0.0
+    inj_extent_norm: float = 0.05  # 5% of cable length
 
     # --- derived helpers ---
     @property
@@ -97,7 +104,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
 
     from fem_neuron.mesh import cylinder_to_xdmf
     from fem_neuron.mesh.cylinder import CylinderMeshSpec
-    from fem_neuron.mechanisms import PassiveLeak
+    from fem_neuron.mechanisms import (
+        PassiveLeak,
+        apply_intracellular_current_injection,
+    )
 
     from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
     from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
@@ -162,6 +172,29 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
     problem.g_Cl_leak.value = 0.0
 
     problem.set_initial_conditions()
+
+    # Optional current injection (IClamp analog) — must run BEFORE
+    # setup_variational_form so the form picks up our Function reference for f_i.
+    if scenario.I_inj_nA != 0.0:
+        # Convert normalized-axial coords to mesh-coord (meters) range.
+        z_center_m = (scenario.inj_x_norm - 0.5) * scenario.L_um * 1e-6
+        half_extent_m = scenario.inj_extent_norm * scenario.L_um * 0.5 * 1e-6
+        z_lo, z_hi = z_center_m - half_extent_m, z_center_m + half_extent_m
+
+        def predicate(coords):
+            return (coords[2] >= z_lo) & (coords[2] <= z_hi)
+
+        diag = apply_intracellular_current_injection(
+            problem,
+            region_predicate=predicate,
+            I_inj_nA=scenario.I_inj_nA,
+        )
+        print(
+            f"[FEM IClamp] {diag['n_cells']} ICS cells in [{z_lo*1e6:.1f}, "
+            f"{z_hi*1e6:.1f}] µm, V={diag['volume_m3']*1e18:.1f} µm³, "
+            f"src={diag['source_mol_per_m3_per_s']:.3e} mol/(m³·s)"
+        )
+
     leak = PassiveLeak(
         problem,
         g_leak=scenario.g_leak_S_per_m2,
@@ -393,7 +426,10 @@ def run_neuron(scenario: CylinderScenario) -> SimResult:
 
 
 def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
-    """NEURON run that initializes V at v_init (not e_pas) and records V at sample positions."""
+    """NEURON run that initializes V at v_init (not e_pas) and records V at sample positions.
+
+    Optionally attaches an IClamp at `inj_x_norm` if `I_inj_nA != 0`.
+    """
     from neuron import h
 
     h.load_file("stdrun.hoc")
@@ -408,6 +444,13 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
     for seg in sec:
         seg.pas.g = 1.0 / scenario.Rm_ohm_cm2
         seg.pas.e = scenario.e_leak_mV
+
+    iclamp = None
+    if scenario.I_inj_nA != 0.0:
+        iclamp = h.IClamp(sec(scenario.inj_x_norm))
+        iclamp.delay = 0.0
+        iclamp.dur = scenario.t_stop_ms
+        iclamp.amp = scenario.I_inj_nA
 
     t_vec = h.Vector().record(h._ref_t)
     v_vecs = [
@@ -425,6 +468,7 @@ def _run_neuron_full_init(scenario: CylinderScenario) -> SimResult:
         t_s=t_ms * 1e-3,
         x_um=np.asarray(scenario.sample_x_norm) * scenario.L_um,
         V_m_xt_V=v_mV * 1e-3,
+        extra={"iclamp_amp_nA": scenario.I_inj_nA, "iclamp_x_norm": scenario.inj_x_norm},
     )
 
 
@@ -438,3 +482,34 @@ def analytic_uniform_rc_decay(scenario: CylinderScenario, t_s: np.ndarray) -> np
     return scenario.e_leak_V + (scenario.v_init_V - scenario.e_leak_V) * np.exp(
         -t_s / scenario.tau_m_s
     )
+
+
+def analytic_iclamp_steady_state_mV(scenario: CylinderScenario) -> np.ndarray:
+    """V_m(x) [mV] at steady state for IClamp at one end of a sealed cylinder.
+
+    Reuses `cable_analytic.sealed_cylinder_steady_state_voltage_mV` (which
+    works in NEURON units), then offsets by E_leak so the result is
+    *absolute* V_m and converts back to mV. The injection is assumed at x=0
+    (which corresponds to `inj_x_norm=0.0`); for `inj_x_norm` != 0 we just
+    return the relaxation value (no closed form available without re-derivation).
+    """
+    from fem_neuron._validation.cable_analytic import sealed_cylinder_steady_state_voltage_mV
+
+    if scenario.inj_x_norm != 0.0:
+        # Punt — only valid for IClamp at x=0.
+        return None
+    if scenario.I_inj_nA == 0.0:
+        return None
+
+    v_at = np.array([
+        sealed_cylinder_steady_state_voltage_mV(
+            x_um=x,
+            I0_nA=scenario.I_inj_nA,
+            d_um=scenario.diam_um,
+            L_um=scenario.L_um,
+            Ra_ohm_cm=scenario.Ra_ohm_cm,
+            Rm_ohm_cm2=scenario.Rm_ohm_cm2,
+        )
+        for x in scenario.L_um * np.asarray(scenario.sample_x_norm)
+    ])
+    return v_at + scenario.e_leak_mV  # convert relative-to-rest → absolute

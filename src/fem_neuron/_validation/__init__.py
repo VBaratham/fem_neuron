@@ -17,6 +17,7 @@ from fem_neuron._validation.cable_analytic import (
 from fem_neuron._validation.cylinder_compare import (
     CylinderScenario,
     SimResult,
+    analytic_iclamp_steady_state_mV,
     analytic_uniform_rc_decay,
     run_fem,
     run_neuron,
