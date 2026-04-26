@@ -67,24 +67,36 @@ print(t_vec.to_python())               # list of times, ms
 | Multiple IClamps | M2-extension | Trivial; just need to plumb |
 | MPI parallelism | M4.5 | Required before M5 (realistic morphologies) is tractable |
 
-### HOC-based models — the "adopt from NEURON" plan (M6.5)
+### HOC-based models — drop-in via M6.5
 
-Many canonical published models — Hay 2011 L5 PC, Mainen-Sejnowski 1996, BBP cells, most of ModelDB — are HOC-based. We're not writing a HOC interpreter (way too much engineering). Instead, the planned workflow at M6.5 is:
+Many canonical published models — Hay 2011 L5 PC, Mainen-Sejnowski 1996, BBP cells, most of ModelDB — are HOC-based. **Once M6.5 lands, these run drop-in too** — your script stays unchanged:
 
 ```python
-from neuron import h as real_neuron_h
-real_neuron_h.load_file("hay_model.hoc")     # let real NEURON parse the HOC
+# original NEURON script
+from neuron import h
+h.load_file("hay_model.hoc")
+# ... use the loaded cell, run simulation, ...
 
-import fem_neuron
-sections = fem_neuron.adopt_from_neuron()    # walk h.allsec(), copy to fem_neuron Sections
-# run from here using fem_neuron's FEM stack — no HOC needed afterward
+# with fem_neuron — only this line changes
+from fem_neuron import h
+h.load_file("hay_model.hoc")
+# ... rest of the script works as before, but runs on our FEM stack
 ```
 
-We use real NEURON as the HOC parser; afterward, the simulation runs on our FEM. This covers HOC-template models (the majority of the published long tail) with ~200-500 lines of glue rather than an interpreter. M4's `Import3d_*` wrappers cover the simpler case of "HOC-loaded SWC morphology"; M6.5 covers full HOC cell-construction code.
+What happens behind the scenes when you call `h.load_file("hay_model.hoc")` on our shim:
+
+1. Our `h` recognizes it's a real HOC file (not just `stdrun.hoc`).
+2. Internally, it imports real NEURON, calls real NEURON's `h.load_file()`, and lets NEURON's HOC interpreter parse and execute the file — creating Sections inside NEURON's runtime.
+3. We then walk NEURON's `h.allsec()` tree and *adopt* the resulting topology + mechanism state into our own shim. NEURON's role ends there.
+4. From the user's perspective, after `h.load_file()` returns, our `h` has all the sections and mechanisms the HOC code created. Subsequent calls (`h.IClamp(sec(0))`, `h.Vector().record(...)`, `h.continuerun(...)`) work exactly like the M2 single-cylinder example, just on a more complex cell.
+
+So there's no "use real NEURON to parse, then switch back to fem_neuron" gymnastics in the user's script — that machinery is hidden inside our `h.load_file()`. We use NEURON as a parser internally because writing a HOC interpreter from scratch is massive engineering; that choice doesn't leak through the API.
+
+This works for the bulk of HOC-based published models. Truly pathological HOC scripts (heavy use of HOC's GUI, file I/O for runtime configuration, custom HOC procedures called from Python) might still need manual translation, but the common case — HOC files that build a cell template — is fully covered.
 
 ### Not planned, period
 
-- **Full HOC interpreter at runtime.** See M6.5 above for the workaround.
+- **Full HOC interpreter at runtime.** We use real NEURON as our HOC parser instead — see M6.5 above. The user never sees this.
 - **GUI tools** (`PlotShape`, NEURON main window). Out of scope, probably forever.
 - **`cvode` (variable timestep).** Doesn't fit naturally with FEM time-stepping; FEM linear solve dominates anyway.
 - **Bit-for-bit reproduction of NEURON's RNG / random streams.** Stochastic models won't match NEURON exactly.
