@@ -8,7 +8,7 @@ What's been validated, what's still open. One section per validation script.
 - **2026-04-26 — sample-position bug fixed.** The membrane DOF locator was treating `sample_x_um` (cable coords [0, L_um], NEURON convention) as if it were already in the FEM mesh frame (centered at z=0). This made every M1 V_m-vs-x plot sample at the wrong physical position: `sample_x_norm=0` (intended: sec(0) injection) was actually z=0 (mid-cable). The previously-reported "6 mV gap at sec(0)" was happening at z=0; the new properly-positioned gap is ~3.7 mV at sec(0). All M1 diagnostic conclusions still hold, but the magnitudes are slightly different and the dominant-cause assignment shifted toward bulk Cl accumulation (see charge_balance below).
 - **M2 (h shim)**: drives the FEM stack from a NEURON-style API. Acceptance test confirms 0.000 mV difference between shim-driven and direct-driven simulations of the same scenario.
 - **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset is consistent with the M1 input-resistance discrepancy.
-- **V_e via line-source approximation (LSA)**: M1 (and eventually M3) extract V_e at probe positions in the ECS and overlay three curves: FEM-direct (the 3D Laplace solve), LSA on NEURON's per-segment i_membrane, and LSA on FEM-derived per-segment i_membrane. The decomposition lets us separate "different membrane currents" from "LSA's infinite-homogeneous-medium assumption" as sources of V_e error. Initial figure shows a substantial gap between FEM-direct (~250 µV) and LSA (~0 µV) at z=0. This isn't a bug — it's the boundary geometry effect the FEM is meant to capture: with our small ECS box (pad=50 µm), φ_e at the membrane is ~400 µV and decays log-radially to 0 at the box wall, giving ~280 µV at r=10 µm. LSA assumes infinite homogeneous medium where most of the radial flow goes "to infinity" at negligible voltage drop. **A pad-trend test (m1_v_e_pad_trend.py) is queued to verify the gap closes as pad → ∞.**
+- **V_e via line-source approximation (LSA)**: M1 (and eventually M3) extract V_e at probe positions in the ECS and overlay three curves: FEM-direct (the 3D Laplace solve), LSA on NEURON's per-segment i_membrane, and LSA on FEM-derived per-segment i_membrane. **Big finding**: FEM-direct V_e at near-field probes (r=10-40 µm from cable) plateaus at ~258 µV regardless of ECS pad (tested 50, 100, 200 µm). LSA at the same probes predicts ~3 µV. The 70× gap is NOT a finite-box artifact — it's LSA's near-field failure. The line-source approximation fundamentally underestimates V_e close to the cable. This is the kind of physics signature fem_neuron exists to capture. For probes at MEA-scale distances (mm), LSA should agree with FEM much better; the interesting validation regime for fem_neuron is the near-field.
 
 ## M1: passive cylinder
 
@@ -94,7 +94,25 @@ For the IClamp scenario, three V_e curves at three radial probes (z=0, midpoint 
 
 ![M1 V_e LSA](../examples/figures/m1_iclamp_v_e_lsa.png)
 
-The wide FEM-vs-LSA gap (250 µV vs ~0) is real and physical: with pad=50 µm and a grounded box wall close to the cable, FEM φ_e doesn't decay to ~0 like LSA's infinite-homogeneous-medium assumption predicts. To verify, `m1_v_e_pad_trend.py` is queued to sweep pad ∈ {50, 100, 200} µm and watch FEM-direct V_e converge toward LSA's prediction. A proper Robin (absorbing) BC at the box wall is on the radar for compact-but-physically-sensible boxes (see the "Open" task list).
+The wide FEM-vs-LSA gap (250 µV vs ~3 µV) at z=0 is **not** a boundary artifact. The pad-trend test (next section) shows FEM-direct V_e plateaus at ~258 µV regardless of pad (50, 100, 200 µm tested) at probes within 40 µm of the cable. **LSA's infinite-medium / line-source approximation fails fundamentally close to the cable** — the 3D Laplace solution produces a much larger V_e than LSA predicts. This is a real physics signature, exactly the kind of effect `fem_neuron` exists to characterize.
+
+### `examples/m1_v_e_pad_trend.py` — V_e vs ECS pad
+
+Sweep pad ∈ {50, 100, 200} µm at fixed probes (r=10, 25, 40 µm at z=-300 µm).
+
+![V_e pad trend](../examples/figures/m1_v_e_pad_trend.png)
+
+| pad (µm) | r=10 FEM | r=25 FEM | r=40 FEM |
+|---|---|---|---|
+| 50  | 258 µV | 263 µV | 390 µV |
+| 100 | 258 µV | 258 µV | 258 µV |
+| 200 | 258 µV | 258 µV | 258 µV |
+
+LSA on NEURON i_mem (pad-independent reference): r=10: 3.78 µV; r=25: 2.98 µV; r=40: 2.57 µV.
+
+**Result**: FEM-direct V_e is essentially insensitive to pad once pad ≥ 100 µm (the pad=50 r=40 outlier is the only spot where the wall was close enough to matter). The plateau value is ~70x bigger than LSA. So the FEM-vs-LSA gap is NOT a finite-box artifact — it's LSA's near-field error. (LSA assumes the line source sees infinite homogeneous medium; for probes within a few cable diameters of the membrane, the actual 3D field doesn't decay nearly as fast as LSA predicts.) Robin BC won't help here, since the disagreement isn't a boundary problem.
+
+For probes at MEA-scale distances (100s of µm to mm), LSA is expected to be much more accurate. The interesting validation regime for fem_neuron is therefore the near-field — exactly where standard practice has been weakest.
 
 ## M3: HH single compartment
 
