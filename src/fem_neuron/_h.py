@@ -241,10 +241,23 @@ class _Section:
         self._pt3d: list[tuple[float, float, float, float]] = []
 
     def insert(self, mech_name: str):
-        if mech_name not in ("pas", "hh"):
+        """Insert a mechanism into this section by NMODL SUFFIX.
+
+        Built-ins (`pas`, `hh`) take their hand-written cgx paths.
+        Anything else must have been registered via the M6 codegen —
+        either auto-discovered from `_fem_neuron_generated/` in CWD
+        (handled at `_HFacade.__init__`) or registered by an explicit
+        `h.load_mechanisms(path)` call.
+        """
+        registry = self._parent_h._mech_registry
+        if not registry.has(mech_name):
+            known = registry.known_suffixes()
             raise NotImplementedError(
-                f"sec.insert({mech_name!r}) — only 'pas' (M2) and 'hh' (M3) "
-                f"are supported. See PROJECT_PLAN.md for the milestone schedule."
+                f"sec.insert({mech_name!r}) — mechanism not registered. "
+                f"Known: {known}. To use a custom NMODL mechanism, run "
+                f"`python -m fem_neuron.compile_mods <dir-with-mod-files>` "
+                f"first; the result auto-loads from the CWD on next "
+                f"`from fem_neuron import h`."
             )
         self._mechanisms.add(mech_name)
         return None
@@ -362,6 +375,14 @@ class _HFacade:
         self._v_init: float | None = None
         self._t_array: list[float] | None = None  # populated by run
 
+        # Auto-discover compiled-from-NMODL mechanisms in the CWD. Mirrors
+        # NEURON's auto-detection of `./<arch>/.libs/libnrnmech.so` after
+        # `nrnivmodl`. Users can also call `h.load_mechanisms(path)`
+        # explicitly for non-CWD paths.
+        from fem_neuron.mechanisms.registry import get_registry
+        self._mech_registry = get_registry()
+        self._mech_registry.discover_default()
+
     # --- factories ---
 
     def Section(self, name: str | None = None) -> _Section:
@@ -388,12 +409,29 @@ class _HFacade:
     # --- HOC compatibility no-ops ---
 
     def load_file(self, path: str):
-        """No-op for `stdrun.hoc`. Anything else is unsupported."""
-        if "stdrun.hoc" not in str(path):
-            raise NotImplementedError(
-                f"h.load_file({path!r}) — only 'stdrun.hoc' is recognized as a no-op in M2. "
-                f"Real HOC interpretation is far out of scope."
-            )
+        """No-op for `stdrun.hoc`. HOC ingest of arbitrary files is M6.5."""
+        if "stdrun.hoc" in str(path):
+            return
+        raise NotImplementedError(
+            f"h.load_file({path!r}) — HOC interpretation of arbitrary files "
+            f"is M6.5 (in progress). Today only 'stdrun.hoc' is recognized "
+            f"as a no-op."
+        )
+
+    def load_mechanisms(self, path: str | "Path") -> list[str]:
+        """Register every `<suffix>.py` in `path` as a usable mechanism.
+
+        Mirrors NEURON's `h.nrn_load_dll(...)` for compiled mechanism
+        libraries. The `path` should be a directory written by
+        `python -m fem_neuron.compile_mods <dir>` — typically named
+        `_fem_neuron_generated`. Returns the list of newly-registered
+        SUFFIX strings (so the caller can sanity-check what got loaded).
+
+        Auto-discovery in CWD already runs on `_HFacade.__init__`, so
+        most users won't need to call this directly.
+        """
+        from pathlib import Path as _Path
+        return self._mech_registry.discover([_Path(path)])
 
     # --- Import3d_* HOC compatibility (M4 stage 5) ---
     #
@@ -507,15 +545,30 @@ class _HFacade:
         if not sec._mechanisms:
             raise NotImplementedError(
                 "Insert at least one mechanism on your section before calling continuerun. "
-                "Currently supported: 'pas' (M2), 'hh' (M3)."
+                "Currently supported: 'pas' (M2), 'hh' (M3), and any NMODL "
+                "mechanism compiled via `python -m fem_neuron.compile_mods`."
             )
-        if not sec._mechanisms.issubset({"pas", "hh"}):
-            unknown = sec._mechanisms - {"pas", "hh"}
-            raise NotImplementedError(f"Unsupported mechanisms: {unknown}")
-        # Single-mechanism only for now
         if len(sec._mechanisms) > 1:
-            raise NotImplementedError("Mixing pas + hh on the same section not yet supported.")
-        mechanism = "passive" if "pas" in sec._mechanisms else "hh"
+            raise NotImplementedError(
+                "Multiple mechanisms on the same section is M6.5 work — "
+                "needed for HOC ingest of cells like Mainen-Sejnowski 1996. "
+                f"Got: {sorted(sec._mechanisms)}."
+            )
+        (mech_name,) = sec._mechanisms
+        custom_mech_class: type | None = None
+        if mech_name == "pas":
+            mechanism = "passive"
+        elif mech_name == "hh":
+            mechanism = "hh"
+        else:
+            # Codegen-emitted mechanism from `compile_mods`.
+            mechanism = "custom"
+            custom_mech_class = self._mech_registry.get(mech_name)
+            if custom_mech_class is None:  # pragma: no cover - insert() rejects unknowns
+                raise RuntimeError(
+                    f"sec.insert({mech_name!r}) succeeded but the registry "
+                    f"no longer has the class — this should not happen."
+                )
 
         # IClamp aggregation
         if len(self._iclamps) > 1:
@@ -570,6 +623,7 @@ class _HFacade:
             inj_extent_norm=inj_extent_norm,
             direct_solver=False,
             mechanism=mechanism,
+            custom_mechanism_class=custom_mech_class,
             n_axial_override=n_axial_override,
         )
         scenario = CylinderScenario(**scenario_kwargs)

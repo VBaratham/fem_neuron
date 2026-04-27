@@ -12,9 +12,13 @@ def test_import_h():
 
 
 def test_unimplemented_attribute_message():
+    """Accessing an attr that's not on the shim should raise NotImplementedError
+    with a pointer to PROJECT_PLAN, via `__getattr__`. We pick `NetCon` which is
+    M7 territory and not implemented yet.
+    """
     from fem_neuron import h
     with pytest.raises(NotImplementedError, match="PROJECT_PLAN"):
-        h.Section
+        h.NetCon
 
 
 def test_fem_stack_trivial_poisson():

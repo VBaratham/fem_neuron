@@ -77,10 +77,16 @@ class CylinderScenario:
 
     # Membrane mechanism: "passive" (PassiveLeak via Cl), "hh" (cgx's
     # hand-written Hodgkin-Huxley with Na/K voltage-gated channels +
-    # per-ion leak), or "hh_generated" (M6 codegen output of NEURON's
-    # `hh.mod` from `fem_neuron.mechanisms._generated.hh`).
-    # M2 is passive only; M3 onwards adds hh; M6 onwards adds hh_generated.
+    # per-ion leak), "hh_generated" (M6 codegen output of NEURON's
+    # `hh.mod`), or "custom" (any IonicModel subclass passed via
+    # `custom_mechanism_class`). M2 is passive only; M3 onwards adds
+    # hh; M6 onwards adds hh_generated/custom.
     mechanism: str = "passive"
+
+    # When `mechanism == "custom"`, the IonicModel subclass to instantiate.
+    # Used by the shim to pass codegen-emitted classes (e.g. M5/M&S
+    # channels) through `run_fem` without hard-coding their names.
+    custom_mechanism_class: type | None = None
 
     # Extracellular V_e probe positions (µm), in the simulation frame:
     # the cylinder is centered at (0, 0, 0) with axis along z, spanning
@@ -304,6 +310,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         # cleanest way to keep the cell firing on the M3 small mesh.
         # See M6 validation note in docs/results.md.
         pass
+    elif scenario.mechanism == "custom":
+        # M6.5+ generic codegen path — same leak-handling rationale as
+        # hh_generated above.
+        pass
     else:
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
     if scenario.force_v_e_zero_at_membrane:
@@ -354,6 +364,14 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         from fem_neuron.mechanisms._generated.hh import HhGenerated
         hh = HhGenerated(problem, time_steps_ODE=25)
         models = [hh]
+    elif scenario.mechanism == "custom":
+        if scenario.custom_mechanism_class is None:
+            raise ValueError(
+                "scenario.mechanism == 'custom' requires "
+                "scenario.custom_mechanism_class to be set."
+            )
+        mech = scenario.custom_mechanism_class(problem, time_steps_ODE=25)
+        models = [mech]
     else:
         raise AssertionError(scenario.mechanism)
     problem.init_ionic_models(models)
@@ -918,6 +936,14 @@ def _run_neuron_full_init(scenario: CylinderScenario, record_imem: bool = False)
         for seg in sec:
             seg.ena = 64.0   # cgx Nernst E_Na (mV) at default concentrations
             seg.ek = -90.0   # cgx Nernst E_K (mV)
+    elif scenario.mechanism == "custom":
+        raise NotImplementedError(
+            "run_neuron(scenario) for mechanism='custom' is not yet "
+            "implemented — requires `nrnivmodl`-compiling the source "
+            ".mod into NEURON, separate from the codegen pipeline. "
+            "For an FEM-only sweep, use run_fem(scenario) directly; "
+            "this path is the next slice of M6.5."
+        )
     else:
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
 
