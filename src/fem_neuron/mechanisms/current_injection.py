@@ -24,6 +24,7 @@ from collections.abc import Callable
 import dolfinx
 import numpy as np
 import ufl
+from mpi4py import MPI
 
 
 def apply_intracellular_current_injection(
@@ -78,10 +79,17 @@ def apply_intracellular_current_injection(
     centroids = dolfinx.mesh.compute_midpoints(problem.mesh, tdim, ics_cells)
     in_region = region_predicate(centroids.T)
     inj_cells = ics_cells[in_region]
-    if len(inj_cells) == 0:
+    # Under MPI, the injection region may be wholly owned by some ranks
+    # and absent from others. Only raise if no rank has any matching
+    # cell — checked via Allreduce across the mesh's communicator.
+    local_n = len(inj_cells)
+    comm = problem.mesh.comm
+    global_n = comm.allreduce(local_n, op=MPI.SUM)
+    if global_n == 0:
         raise ValueError(
-            "No ICS cells matched the injection-region predicate. "
-            "Check coordinate scaling — predicate receives meters."
+            "No ICS cells matched the injection-region predicate on "
+            "any rank. Check coordinate scaling — predicate receives "
+            "meters."
         )
 
     # 2. Compute injection-region volume by integrating 1·dx over those cells.
@@ -98,9 +106,15 @@ def apply_intracellular_current_injection(
     )
     dx_inj = ufl.Measure("dx", domain=problem.mesh, subdomain_data=inj_tags)
     one_form = dolfinx.fem.form(1.0 * dx_inj(1))
-    volume_m3 = float(dolfinx.fem.assemble_scalar(one_form))
+    # assemble_scalar returns the LOCAL contribution under MPI; sum
+    # across ranks to get the global injection-region volume.
+    volume_m3 = comm.allreduce(
+        float(dolfinx.fem.assemble_scalar(one_form)), op=MPI.SUM,
+    )
     if volume_m3 <= 0:
-        raise ValueError(f"Injection-region volume = {volume_m3}; expected > 0")
+        raise ValueError(
+            f"Injection-region volume = {volume_m3} (global); expected > 0"
+        )
 
     # 3. Function spaces: phi_i (last in V_list_ie[0]) and the carrier ion's
     # intracellular concentration space.

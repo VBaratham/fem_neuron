@@ -356,7 +356,7 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     # sample_x_um is in cable coordinates [0, L_um] (NEURON convention: 0 = sec(0)),
     # but the FEM mesh has the cable centered at z=0. Convert before locating.
     sample_z_um_fem = scenario.sample_x_um - scenario.L_um / 2.0
-    sample_dofs = _locate_membrane_dofs_along_axis(
+    sample_dofs, owns_mask = _locate_membrane_dofs_along_axis(
         problem.phi_m_prev.function_space,
         problem,
         sample_z_um_fem,
@@ -387,6 +387,7 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
         probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+        owns_mask=owns_mask,
     )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder
@@ -422,48 +423,72 @@ def _locate_membrane_dofs_along_axis(
     problem,
     z_um: np.ndarray,
     radius_um: float,
-) -> np.ndarray:
+):
     """Find one DOF on the membrane facets nearest each target z (microns).
 
-    Searches the mesh's node-coordinate array for the membrane DOF closest to
-    `(radius, 0, z_target)` for each target. Returned indices index
-    `phi_m_prev.x.array`.
+    Returns (sample_dofs, owns_mask). MPI-aware:
+      - Each rank picks its closest LOCALLY-OWNED membrane DOF.
+      - MPI Allreduce(MINLOC) decides which rank wins for each sample
+        (the one with the smallest distance globally).
+      - Only the winning rank's `owns_mask[i]` is True; others False.
+      - `sample_dofs[i]` is meaningful only on the owning rank.
+
+    The recorder must mask non-owned entries when reading V_m and
+    MPI-reduce(SUM) the final v_m_xt_V to combine across ranks.
     """
     import dolfinx
+    from mpi4py import MPI
     mesh = problem.mesh
     fdim = mesh.topology.dim - 1
     membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
     membrane_dofs = dolfinx.fem.locate_dofs_topological(
         function_space, fdim, membrane_facets
     )
+    # Filter to LOCALLY-OWNED DOFs (drop ghosts owned by other ranks).
+    n_local = function_space.dofmap.index_map.size_local
+    bs = function_space.dofmap.index_map_bs
+    owned_mask_full = membrane_dofs < (n_local * bs)
+    owned_membrane_dofs = membrane_dofs[owned_mask_full]
+    dof_coords = function_space.tabulate_dof_coordinates()  # in meters
+    owned_coords = dof_coords[owned_membrane_dofs]
 
-    # Geometry coords are in microns (we wrote that way; cgx scales physics
-    # internally via mesh_conversion_factor without rescaling geometry).
-    # The dolfinx Mesh after cgx loads it may be in meters (cgx applies the
-    # mesh_conversion_factor — let's check both possibilities by picking the
-    # convention that gives the right scale.
-    coords = mesh.geometry.x  # shape (n_nodes, 3)
-    # dofmap order matches geometry node order for CG1 — confirm via dim check
-    dof_coords = function_space.tabulate_dof_coordinates()  # shape (n_dofs, 3)
-    membrane_coords = dof_coords[membrane_dofs]
-
-    # cgx sets mesh_conversion_factor=1e-6, but it scales the dolfinx Mesh
-    # geometry coords *into meters*. So membrane_coords are in meters here.
-    # Convert target z (microns) to meters for the search.
     z_m_targets = z_um * 1e-6
     r_m = radius_um * 1e-6
+    n_samples = len(z_um)
+    comm = mesh.comm
+    rank = comm.rank
 
-    sample_dofs = np.zeros(len(z_um), dtype=np.int32)
-    for i, z_target_m in enumerate(z_m_targets):
-        # Score by distance to (r, 0, z_target) — picks the DOF closest to
-        # the +x side of the cylinder lateral surface at that z.
-        dx = membrane_coords[:, 0] - r_m
-        dy = membrane_coords[:, 1] - 0.0
-        dz = membrane_coords[:, 2] - z_target_m
-        d2 = dx * dx + dy * dy + dz * dz
-        best = int(np.argmin(d2))
-        sample_dofs[i] = membrane_dofs[best]
-    return sample_dofs
+    # For each sample: local closest distance + DOF among owned dofs.
+    local_d2 = np.full(n_samples, np.inf, dtype=np.float64)
+    local_dof = np.full(n_samples, -1, dtype=np.int64)
+    if owned_coords.shape[0] > 0:
+        for i, z_target_m in enumerate(z_m_targets):
+            dx = owned_coords[:, 0] - r_m
+            dy = owned_coords[:, 1] - 0.0
+            dz = owned_coords[:, 2] - z_target_m
+            d2 = dx * dx + dy * dy + dz * dz
+            best = int(np.argmin(d2))
+            local_d2[i] = float(d2[best])
+            local_dof[i] = int(owned_membrane_dofs[best])
+
+    # MPI Allreduce(MIN) on distance — everyone knows the global min.
+    # Then each rank checks if its local distance matches; the one whose
+    # rank index is smallest wins on ties (Allreduce(MIN) on (rank+1) of
+    # the matchers, with non-matchers contributing INT_MAX).
+    global_min_d2 = np.empty(n_samples, dtype=np.float64)
+    comm.Allreduce(local_d2, global_min_d2, op=MPI.MIN)
+    int_max = np.iinfo(np.int32).max
+    candidate_rank = np.where(
+        local_d2 <= global_min_d2 + 1e-30,   # match within tiny tol
+        np.int32(rank),
+        np.int32(int_max),
+    )
+    winning_rank = np.empty(n_samples, dtype=np.int32)
+    comm.Allreduce(candidate_rank, winning_rank, op=MPI.MIN)
+    owns_mask = (winning_rank == rank)
+
+    sample_dofs = np.where(owns_mask, local_dof, -1).astype(np.int64)
+    return sample_dofs, owns_mask
 
 
 def _locate_ecs_dofs_at_probes(
@@ -525,7 +550,8 @@ class _PhiMRecorder:
 
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int,
                  probe_dofs: np.ndarray | None = None,
-                 slice_extractor=None):
+                 slice_extractor=None,
+                 owns_mask: np.ndarray | None = None):
         self.problem = problem
         self.sample_dofs = sample_dofs
         self.probe_dofs = probe_dofs if probe_dofs is not None else np.zeros(0, dtype=np.int32)
@@ -534,6 +560,13 @@ class _PhiMRecorder:
         self.n_steps = n_steps
         n_x = len(sample_dofs)
         n_p = len(self.probe_dofs)
+        # MPI: owns_mask[i] is True iff this rank owns sample_dofs[i].
+        # Non-owned entries are written as 0 each step; final v_m_xt_V
+        # is MPI Allreduce(SUM)'d after the solve loop. Default (no MPI
+        # context, single rank) → all owned.
+        if owns_mask is None:
+            owns_mask = np.ones(n_x, dtype=bool)
+        self.owns_mask = owns_mask
         # +1 to include t=0 initial condition
         self.t_s = np.zeros(n_steps + 1, dtype=np.float64)
         self.v_m_xt_V = np.zeros((n_x, n_steps + 1), dtype=np.float64)
@@ -571,16 +604,21 @@ class _PhiMRecorder:
         import dolfinx.fem
         p = self.problem
         self.t_s[self._step_idx] = t_s
-        self.v_m_xt_V[:, self._step_idx] = p.phi_m_prev.x.array[self.sample_dofs]
-        self.phi_i_xt_V[:, self._step_idx] = p.wh[0][p.N_ions].x.array[self.sample_dofs]
-        self.phi_e_xt_V[:, self._step_idx] = p.wh[1][p.N_ions].x.array[self.sample_dofs]
+        # Read at sample_dofs but mask non-owned (sentinel -1) entries.
+        # Use sample_dofs.clip(0) so non-owned reads land at index 0 and
+        # are then zeroed by the mask.
+        si = self._step_idx
+        safe = self.sample_dofs.clip(min=0)
+        self.v_m_xt_V[:, si] = p.phi_m_prev.x.array[safe] * self.owns_mask
+        self.phi_i_xt_V[:, si] = p.wh[0][p.N_ions].x.array[safe] * self.owns_mask
+        self.phi_e_xt_V[:, si] = p.wh[1][p.N_ions].x.array[safe] * self.owns_mask
         if len(self.probe_dofs) > 0:
-            self.V_e_probe_xt_V[:, self._step_idx] = (
+            self.V_e_probe_xt_V[:, si] = (
                 p.wh[1][p.N_ions].x.array[self.probe_dofs]
             )
         for k in range(self.n_ions):
-            self.c_i_xt[k, :, self._step_idx] = p.wh[0][k].x.array[self.sample_dofs]
-            self.c_e_xt[k, :, self._step_idx] = p.wh[1][k].x.array[self.sample_dofs]
+            self.c_i_xt[k, :, si] = p.wh[0][k].x.array[safe] * self.owns_mask
+            self.c_e_xt[k, :, si] = p.wh[1][k].x.array[safe] * self.owns_mask
         # Volume-averaged ICS concentrations
         v_ics = float(dolfinx.fem.assemble_scalar(self._vol_ics_form))
         for k in range(self.n_ions):
@@ -763,6 +801,21 @@ class _RecordingSolverKNPEMI:
                     f"{v_m_str}",
                     flush=True,
                 )
+
+        # MPI: gather sample-position arrays across ranks. Each rank
+        # has zeros at samples it doesn't own (per owns_mask). Sum
+        # across ranks to get the full V_m_xt_V on every rank.
+        from mpi4py import MPI
+        comm = self.recorder.problem.mesh.comm
+        if comm.size > 1:
+            for arr in (
+                self.recorder.v_m_xt_V,
+                self.recorder.phi_i_xt_V,
+                self.recorder.phi_e_xt_V,
+                self.recorder.c_i_xt,
+                self.recorder.c_e_xt,
+            ):
+                comm.Allreduce(MPI.IN_PLACE, arr, op=MPI.SUM)
 
         # End-of-solve phase breakdown.
         if hasattr(self, "_phase_times"):

@@ -92,6 +92,9 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
     out_stem.parent.mkdir(parents=True, exist_ok=True)
     mesh_path = out_stem.with_suffix(".xdmf")
     facets_path = out_stem.parent / f"{out_stem.name}_facets.xdmf"
+    # MPI-safe shared path for the intermediate .msh: deterministic
+    # (all ranks know it) rather than a per-rank tempdir.
+    msh_path = out_stem.parent / f"{out_stem.name}.msh"
 
     # Outer box: bound the cell + pad
     cell_min, cell_max = spec.cell_bbox_um
@@ -101,10 +104,54 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
     box_max = cell_max + pad + max_diam / 2
     grade_d = spec.grade_distance_um if spec.grade_distance_um is not None else pad
 
+    # MPI: gmsh build on rank 0 only (serial), then COLLECTIVE
+    # read_from_msh + XDMF write on all ranks (the env's HDF5 is
+    # MPI-built; dolfinx XDMF works in parallel as long as all ranks
+    # use the same shared path — which we get by writing msh_path /
+    # mesh_path / facets_path next to a deterministic out_stem rather
+    # than per-rank tempdirs).
+    comm = MPI.COMM_WORLD
+    if comm.rank == 0:
+        _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path)
+    comm.Barrier()
+    mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
+        str(msh_path), MPI.COMM_WORLD, gdim=3,
+    )
+    ct.name = "ct"
+    ft.name = "ft"
+    with dolfinx.io.XDMFFile(MPI.COMM_WORLD, mesh_path, "w") as f:
+        f.write_mesh(mesh)
+        f.write_meshtags(ct, mesh.geometry)
+        f.write_meshtags(ft, mesh.geometry)
+    with dolfinx.io.XDMFFile(MPI.COMM_WORLD, facets_path, "w") as f:
+        f.write_mesh(mesh)
+        f.write_meshtags(ft, mesh.geometry)
+    if comm.rank == 0:
+        try:
+            msh_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    n_local = mesh.topology.index_map(mesh.topology.dim).size_local
+    n_global = mesh.topology.index_map(mesh.topology.dim).size_global
+    if comm.rank == 0:
+        print(
+            f"[branched mesh] {len(spec.sections)} sections, "
+            f"pad={pad}µm; h={spec.h_membrane_um}→{spec.h_outer_um}µm "
+            f"over {grade_d}µm; cells={n_global} (local on rank 0: {n_local})"
+        )
+    return mesh_path
+
+
+def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
+    """Build the gmsh model + write the .msh file. Rank 0 only.
+
+    Factored out so the rank-0 guard at the call site stays a thin
+    `if rank == 0:` wrapper rather than a deeply-indented block.
+    """
+    pad = spec.ecs_pad_um
     # gmsh state can get into a wedged state across multiple calls in
-    # the same process. Use isInitialized + clear to robustly reset
-    # without finalizing/reinitializing (which itself fails after a
-    # prior failed mesh).
+    # the same process. Use isInitialized + clear.
     try:
         already = bool(gmsh.isInitialized())
     except Exception:
@@ -205,32 +252,13 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
         if spec.optimize_netgen:
             gmsh.model.mesh.optimize("Netgen")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            msh_path = Path(tmp) / "branched.msh"
-            gmsh.write(str(msh_path))
-            mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
-                str(msh_path), MPI.COMM_WORLD, gdim=3,
-            )
-
-        ct.name = "ct"
-        ft.name = "ft"
-        with dolfinx.io.XDMFFile(MPI.COMM_WORLD, mesh_path, "w") as f:
-            f.write_mesh(mesh)
-            f.write_meshtags(ct, mesh.geometry)
-            f.write_meshtags(ft, mesh.geometry)
-        with dolfinx.io.XDMFFile(MPI.COMM_WORLD, facets_path, "w") as f:
-            f.write_mesh(mesh)
-            f.write_meshtags(ft, mesh.geometry)
-
-        n_cells = mesh.topology.index_map(mesh.topology.dim).size_local
-        n_nodes = mesh.geometry.x.shape[0]
+        gmsh.write(str(msh_path))
         print(
-            f"[branched mesh] {len(spec.sections)} sections, "
+            f"[branched mesh rank0] {len(spec.sections)} sections, "
             f"{len(cyl_tags)} cylinders, pad={pad}µm; "
             f"h={spec.h_membrane_um}→{spec.h_outer_um}µm over {grade_d}µm; "
-            f"nodes={n_nodes}, cells={n_cells}"
+            f".msh written to {msh_path}"
         )
-        return mesh_path
     finally:
         # Don't gmsh.finalize(); gmsh.clear() at the next call resets
         # state without the re-init flakiness we saw before.

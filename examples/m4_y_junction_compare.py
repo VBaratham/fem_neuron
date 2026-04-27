@@ -170,8 +170,23 @@ def run_fem(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5, probes_um=()):
         outer_wall_bc="dirichlet",
         dirichlet_concentrations_at_wall=False,
     )
-    with tempfile.TemporaryDirectory(prefix="fem_y_") as tmp:
+    # MPI-safe shared work_dir: rank 0 creates the tempdir and
+    # broadcasts the path so all ranks write to the same shared
+    # location (collective XDMF/HDF5 needs this).
+    from mpi4py import MPI
+    comm = MPI.COMM_WORLD
+    if comm.rank == 0:
+        tmp = tempfile.mkdtemp(prefix="fem_y_")
+    else:
+        tmp = None
+    tmp = comm.bcast(tmp, root=0)
+    try:
         res = run_fem_branched(scen, work_dir=Path(tmp))
+    finally:
+        comm.Barrier()
+        if comm.rank == 0:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
 
     return {
         "t_ms": res.t_s * 1e3,
@@ -182,8 +197,13 @@ def run_fem(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5, probes_um=()):
 
 
 def main():
+    from mpi4py import MPI
+    comm = MPI.COMM_WORLD
+    is_rank0 = comm.rank == 0
+
     fig_dir = Path(__file__).parent / "figures"
-    fig_dir.mkdir(parents=True, exist_ok=True)
+    if is_rank0:
+        fig_dir.mkdir(parents=True, exist_ok=True)
 
     # Probes for V_e LSA comparison: log-spaced perpendicular distances from
     # the parent cable midpoint (at z=100, perpendicular = +y direction).
@@ -193,11 +213,20 @@ def main():
         (0.0, float(r), 100.0) for r in np.geomspace(6.0, 1800.0, 12)
     )
 
-    print("Running NEURON ...")
-    neu = run_neuron(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5)
+    # NEURON only runs on rank 0 (it's a single-process simulator;
+    # running it on every rank wastes work and may corrupt state).
+    if is_rank0:
+        print("Running NEURON ...")
+        neu = run_neuron(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5)
+    else:
+        neu = None
 
-    print("Running FEM (graded branched mesh) ...")
+    if is_rank0:
+        print("Running FEM (graded branched mesh) ...")
     fem = run_fem(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5, probes_um=probes_um)
+    # Plotting + LSA postprocess only on rank 0.
+    if not is_rank0:
+        return
 
     # ---- V_m comparison ----
     labels = ["parent(0)", "parent(1)", "ch1(0.5)", "ch2(0.5)", "ch1(1)", "ch2(1)"]
