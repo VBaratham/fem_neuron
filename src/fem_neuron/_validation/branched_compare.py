@@ -62,10 +62,18 @@ class BranchedScenario:
     optimize_netgen: bool = False
 
     # Perf: if True, assemble the LHS block matrix at step 1 only and
-    # reuse it for every subsequent step. Valid for passive-leak
-    # scenarios with no gating and approximately constant
-    # concentrations. The RHS vector is still re-assembled each step.
+    # reuse it for every subsequent step (== reassemble_lhs_every=∞).
+    # Equivalent to setting reassemble_lhs_every very large. Kept for
+    # backwards compat / clarity in passive driver scripts.
     reuse_lhs_matrix: bool = False
+    # Perf: reassemble the LHS block matrix every N steps (1 = current
+    # cgx default, every step). Higher values amortize assembly cost
+    # across many steps — works as long as the form's time-varying
+    # coefficients (c_prev for Nernst-Planck, σ_k via Nernst-Einstein)
+    # change slowly relative to N·dt. HH gating affects only the RHS,
+    # not the LHS, so this is safe for HH if concentrations are stable.
+    # Set to 0 to use cgx's default (every step).
+    reassemble_lhs_every: int = 1
 
     # Outer-wall BC mode. "dirichlet" = full Dirichlet on phi_e and (by
     # default) ion concentrations at the wall — concentrations pin is the
@@ -228,6 +236,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
 
     problem = ProblemKNPEMI(config_file=str(cfg_path))
     problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
+    problem._reassemble_lhs_every = max(1, int(scenario.reassemble_lhs_every))
     if scenario.mechanism == "passive":
         problem.g_Na_leak.value = 0.0
         problem.g_K_leak.value = 0.0

@@ -109,6 +109,11 @@ class CylinderScenario:
     graded_h_outer_um: float = 50.0
     graded_grade_distance_um: float | None = None
 
+    # Perf: see BranchedScenario for details. Reuse the LHS matrix
+    # forever (passive only), or reassemble it every N steps.
+    reuse_lhs_matrix: bool = False
+    reassemble_lhs_every: int = 1
+
     # --- derived helpers ---
     @property
     def radius_um(self) -> float:
@@ -268,6 +273,8 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     cfg_path.write_text(yaml.safe_dump(cfg))
 
     problem = ProblemKNPEMI(config_file=str(cfg_path))
+    problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
+    problem._reassemble_lhs_every = max(1, int(scenario.reassemble_lhs_every))
     if scenario.mechanism == "passive":
         # Zero cgx's per-ion leaks so PassiveLeak (Cl-only) is the entire membrane current.
         problem.g_Na_leak.value = 0.0
@@ -653,24 +660,32 @@ class _RecordingSolverKNPEMI:
                         model.update_gating_variables()
 
             t_assemble_0 = time.time()
-            # Reassembly skip for passive scenarios: the LHS matrix's
-            # cell-level integrals don't change (no gating, no
-            # concentration coupling that affects the bilinear form).
-            # The RHS vector still depends on phi_m_prev so must be
-            # rebuilt each step.
-            skip_lhs = bool(getattr(self.recorder.problem, "_reuse_lhs_matrix", False))
-            if skip_lhs and i > 1:
-                # Zero only the RHS vector and re-assemble it.
+            # Periodic LHS-matrix reassembly. cgx's bilinear form has
+            # time-varying coefficients (Nernst-Planck flux involves
+            # c_prev), but concentrations evolve slowly relative to dt
+            # for our scenarios — so reassembling every N steps with
+            # N > 1 saves a lot of work. The RHS vector still depends
+            # on phi_m_prev (and gating variables for HH) and must be
+            # rebuilt every step.
+            prob = self.recorder.problem
+            reuse_forever = bool(getattr(prob, "_reuse_lhs_matrix", False))
+            reasm_every = int(getattr(prob, "_reassemble_lhs_every", 1))
+            if reuse_forever and i > 1:
+                lhs_now = False
+            elif reasm_every > 1:
+                lhs_now = (i == 1) or (i % reasm_every == 1)
+            else:
+                lhs_now = True
+
+            if lhs_now:
+                s.assemble()
+            else:
                 with s.b.localForm() as loc: loc.set(0.0)
                 import multiphenicsx.fem.petsc as _mpx
                 _mpx.assemble_vector_block(
-                    s.b, self.recorder.problem.L,
-                    self.recorder.problem.a,
-                    bcs=self.recorder.problem.bcs,
-                    restriction=self.recorder.problem.restriction,
+                    s.b, prob.L, prob.a,
+                    bcs=prob.bcs, restriction=prob.restriction,
                 )
-            else:
-                s.assemble()
 
             if i == 1 and not p.dirichlet_bcs and not p.pin_ecs_potential:
                 s.create_and_set_nullspace()
