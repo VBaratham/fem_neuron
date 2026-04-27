@@ -1,0 +1,132 @@
+"""GENERATED — do not edit manually.
+
+Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuron/.data/share/modfile/hh.mod
+Suffix:    hh
+STATE:     m, h, n
+Ions:      na, k
+Generated: 2026-04-27 08:46:49 UTC
+
+Re-generate with::
+
+    python -m fem_neuron.compile_mods <dir-with-mod-files>
+"""
+
+from __future__ import annotations
+
+import dolfinx as dfx
+import numpy as np
+import ufl
+
+from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel
+
+def vtrap(x, y):
+    """Translated NMODL FUNCTION vtrap."""
+    return np.where(np.abs(x/y)<1e-6, y*(1-x/y/2), x/(np.exp(x/y)-1))
+
+def rates(v, celsius):
+    """Translated NMODL PROCEDURE rates. Returns assigned vars as a dict."""
+    q10 = 3**((celsius-6.3)/10)
+    alpha = .1*vtrap(-(v+40), 10)
+    beta = 4*np.exp(-(v+65)/18)
+    sum = alpha+beta
+    mtau = 1/(q10*sum)
+    minf = alpha/sum
+    alpha = .07*np.exp(-(v+65)/20)
+    beta = 1/(np.exp(-(v+35)/10)+1)
+    sum = alpha+beta
+    htau = 1/(q10*sum)
+    hinf = alpha/sum
+    alpha = .01*vtrap(-(v+55), 10)
+    beta = .125*np.exp(-(v+65)/80)
+    sum = alpha+beta
+    ntau = 1/(q10*sum)
+    ninf = alpha/sum
+    return {"hinf": hinf, "htau": htau, "minf": minf, "mtau": mtau, "ninf": ninf, "ntau": ntau}
+
+class HhGenerated(IonicModel):
+    """Generated IonicModel for NMODL SUFFIX `hh`."""
+
+    def __init__(self, problem, *, tags=None, gnabar=0.12, gkbar=0.036, gl=0.0003, el=-54.3, nonspecific_carrier="Cl", celsius=6.3, time_steps_ODE=25):
+        super().__init__(problem, tags)
+        self.gnabar = float(gnabar)  # S/cm2
+        self._gnabar_si = self.gnabar * 10000.0  # S/cm2 -> SI
+        self.gkbar = float(gkbar)  # S/cm2
+        self._gkbar_si = self.gkbar * 10000.0  # S/cm2 -> SI
+        self.gl = float(gl)  # S/cm2
+        self._gl_si = self.gl * 10000.0  # S/cm2 -> SI
+        self.el = float(el)  # mV
+        self._el_si = self.el * 0.001  # mV -> SI
+        self.nonspecific_carrier = nonspecific_carrier
+        self.celsius = float(celsius)
+        self.time_steps_ODE = int(time_steps_ODE)
+        self._dt_ode_s = problem.dt.value / self.time_steps_ODE
+        self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms
+
+    def __str__(self):
+        return "HhGenerated (generated from hh.mod)"
+
+    def _init(self):
+        """Allocate STATE Functions and run INITIAL block."""
+        p = self.problem
+        p._hh_m = dfx.fem.Function(p.V); p._hh_m.name = "hh_m"
+        p._hh_h = dfx.fem.Function(p.V); p._hh_h.name = "hh_h"
+        p._hh_n = dfx.fem.Function(p.V); p._hh_n.name = "hh_n"
+
+        # Translated INITIAL block (scalar-evaluated at v_init).
+        v = float(p.phi_m_init.value) * 1000.0  # V -> mV
+        celsius = self.celsius
+        rates_out = rates(v, celsius)
+        hinf = rates_out['hinf']
+        htau = rates_out['htau']
+        minf = rates_out['minf']
+        mtau = rates_out['mtau']
+        ninf = rates_out['ninf']
+        ntau = rates_out['ntau']
+        m = minf
+        h = hinf
+        n = ninf
+        p._hh_m.x.array[:] = float(m)
+        p._hh_h.x.array[:] = float(h)
+        p._hh_n.x.array[:] = float(n)
+
+    def _eval(self, ion_idx):
+        """Per-ion membrane channel current density (UFL, A/m²)."""
+        p = self.problem
+        ion = p.ion_list[ion_idx]
+        name = ion['name']
+        # cgx per-ion leak (zero out in problem config for exact NMODL semantics)
+        g = ion['g_leak']
+        if name == 'Na':
+            g = g + self._gnabar_si * p._hh_m * p._hh_m * p._hh_m * p._hh_h
+            return g * (p.phi_m_prev - ion['E'])
+        if name == 'K':
+            g = g + self._gkbar_si * p._hh_n * p._hh_n * p._hh_n * p._hh_n
+            return g * (p.phi_m_prev - ion['E'])
+        if name == self.nonspecific_carrier:
+            return g * (p.phi_m_prev - ion['E']) + self._gl_si * (p.phi_m_prev - self._el_si)
+        return self.zero
+
+    def update_gating_variables(self):
+        """Vectorized Rush-Larsen substep using post-Sympy DERIVATIVE."""
+        p = self.problem
+        v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)
+        celsius = self.celsius
+        dt = self._dt_ode_ms
+        rates_out = rates(v, celsius)
+        hinf = rates_out['hinf']
+        htau = rates_out['htau']
+        minf = rates_out['minf']
+        mtau = rates_out['mtau']
+        ninf = rates_out['ninf']
+        ntau = rates_out['ntau']
+        with p._hh_m.x.petsc_vec.localForm() as loc_m, p._hh_h.x.petsc_vec.localForm() as loc_h, p._hh_n.x.petsc_vec.localForm() as loc_n:
+            for _ in range(self.time_steps_ODE):
+                m = loc_m[:]
+                h = loc_h[:]
+                n = loc_n[:]
+                m = minf-(-m+minf)*np.exp(-dt/mtau)
+                h = hinf-(-h+hinf)*np.exp(-dt/htau)
+                n = ninf-(-n+ninf)*np.exp(-dt/ntau)
+                loc_m[:] = m
+                loc_h[:] = h
+                loc_n[:] = n

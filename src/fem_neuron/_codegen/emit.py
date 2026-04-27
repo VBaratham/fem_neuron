@@ -1,0 +1,603 @@
+"""Emit a Python `IonicModel` subclass from a `MechSpec`.
+
+Top-level helper: ``emit_python(spec, source_path) -> str`` returns the
+full source text of a Python module that defines a
+``CGx.KNPEMI.KNPEMIx_ionic_model.IonicModel`` subclass implementing the
+mechanism described by ``spec``.
+
+The output mirrors the original NMODL closely:
+- NEURON-units PARAMETER defaults exposed as kwargs
+- Per-STATE `dolfinx.fem.Function`s allocated in `_init` and seeded
+  from the translated INITIAL block
+- `_eval(ion_idx)` returns per-ion current contribution as UFL,
+  routing nonspecific currents (e.g. hh.mod's `il`) through a
+  configurable carrier ion (default Cl)
+- `update_gating_variables()` runs the post-Sympy DERIVATIVE block as
+  a vectorized numpy substep (V_m converted V→mV, dt converted s→ms
+  at entry so the body stays unit-faithful to the .mod source)
+- PROCEDURE / FUNCTION blocks emitted as module-level helpers
+
+Scope is HH-style mechs (DERIVATIVE-cnexp, BREAKPOINT-conductance,
+optional simple PROCEDURE/FUNCTION). KINETIC, NET_RECEIVE, POINTER, and
+synapse-only mechs are out of scope here — they get their own slices.
+"""
+
+from __future__ import annotations
+
+import textwrap
+from datetime import datetime, timezone
+from pathlib import Path
+
+from neuron import nmodl as _nmodl
+from neuron.nmodl import ast as _ast
+
+from .mech_spec import MechSpec, Function, Procedure
+from .translator import translate_block
+
+
+# -----------------------------------------------------------------------------
+# Public API.
+# -----------------------------------------------------------------------------
+
+
+def emit_python(spec: MechSpec, source_path: str | Path) -> str:
+    """Render the full Python source for an IonicModel subclass."""
+    class_name = _class_name_for(spec.suffix)
+    header = _emit_header(spec, source_path)
+    helpers = _emit_helpers(spec)
+    cls = _emit_class(spec, class_name)
+    return f"{header}\n\n{helpers}\n\n{cls}\n"
+
+
+def write_python(spec: MechSpec, source_path: str | Path, out_path: str | Path) -> Path:
+    """Convenience: render and write to disk. Returns the written Path."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(emit_python(spec, source_path))
+    return out_path
+
+
+# -----------------------------------------------------------------------------
+# Sub-section emitters.
+# -----------------------------------------------------------------------------
+
+
+def _emit_header(spec: MechSpec, source_path: str | Path) -> str:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    src = str(source_path)
+    return textwrap.dedent(f'''\
+        """GENERATED — do not edit manually.
+
+        Source:    {src}
+        Suffix:    {spec.suffix}
+        STATE:     {", ".join(spec.states) or "(none)"}
+        Ions:      {", ".join(i.name for i in spec.ions) or "(none)"}
+        Generated: {ts}
+
+        Re-generate with::
+
+            python -m fem_neuron.compile_mods <dir-with-mod-files>
+        """
+
+        from __future__ import annotations
+
+        import dolfinx as dfx
+        import numpy as np
+        import ufl
+
+        from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel''')
+
+
+def _emit_helpers(spec: MechSpec) -> str:
+    """Module-level helpers: each FUNCTION and each PROCEDURE.
+
+    PROCEDUREs return a dict of "outputs" — variables they assign that
+    aren't declared LOCAL inside the procedure body. This is the
+    convention NMODL uses to communicate from PROCEDURE-with-side-
+    effects to ASSIGNED variables; we make it explicit by returning the
+    dict.
+    """
+    parts: list[str] = []
+
+    for fn in spec.functions:
+        parts.append(_emit_function(fn))
+
+    for proc in spec.procedures:
+        parts.append(_emit_procedure(proc))
+
+    return "\n\n".join(parts) if parts else "# (no FUNCTION / PROCEDURE helpers)"
+
+
+def _emit_function(fn: Function) -> str:
+    """An NMODL FUNCTION that assigns to its own name to return."""
+    args = ", ".join(fn.args)
+    body_lines = translate_block(fn.body_ast, return_target=fn.name)
+    if not body_lines:
+        body_lines = ["return None"]
+    body = "\n".join(f"    {ln}" for ln in body_lines)
+    return f'def {fn.name}({args}):\n    """Translated NMODL FUNCTION {fn.name}."""\n{body}'
+
+
+def _emit_procedure(proc: Procedure) -> str:
+    """An NMODL PROCEDURE — emit as a module-level helper returning a dict.
+
+    Detects LOCAL-declared variables vs. globally assigned variables
+    inside the procedure body. The latter become entries of the
+    returned dict, mirroring NMODL semantics where PROCEDURE writes
+    propagate to ASSIGNED variables visible from the caller.
+    """
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    outputs = sorted(name for name in assigned if name not in locals_set)
+
+    body_lines = translate_block(proc.body_ast)
+    if not body_lines:
+        body_lines = ["pass"]
+    body = "\n".join(f"    {ln}" for ln in body_lines)
+
+    # Free variables — NMODL GLOBALs (e.g. celsius) referenced but not
+    # declared LOCAL or assigned. They become extra explicit args; the
+    # caller passes them from instance state.
+    free_vars = _free_variables(body_lines, declared=locals_set | assigned | set(proc.args))
+    full_args = proc.args + sorted(free_vars)
+    args = ", ".join(full_args)
+
+    output_dict = ", ".join(f'"{n}": {n}' for n in outputs)
+    if output_dict:
+        return_line = f"    return {{{output_dict}}}"
+    else:
+        return_line = "    return {}"
+
+    return (
+        f'def {proc.name}({args}):\n'
+        f'    """Translated NMODL PROCEDURE {proc.name}. Returns assigned vars as a dict."""\n'
+        f'{body}\n'
+        f'{return_line}'
+    )
+
+
+def _emit_class(spec: MechSpec, class_name: str) -> str:
+    """Render the IonicModel subclass body."""
+
+    init_signature = _emit_init_signature(spec)
+    init_body = _emit_init_body(spec)
+    str_body = f'        return "{class_name} (generated from {spec.suffix}.mod)"'
+
+    init_block = _emit_method_init(spec)
+    eval_block = _emit_method_eval(spec)
+    update_block = _emit_method_update_gating(spec)
+
+    cls_lines = [
+        f"class {class_name}(IonicModel):",
+        f'    """Generated IonicModel for NMODL SUFFIX `{spec.suffix}`."""',
+        "",
+        f"    def __init__({init_signature}):",
+    ]
+    cls_lines.extend(textwrap.indent(init_body, " " * 8).splitlines())
+    cls_lines.append("")
+    cls_lines.append("    def __str__(self):")
+    cls_lines.append(str_body)
+    cls_lines.append("")
+    cls_lines.extend(init_block.splitlines())
+    cls_lines.append("")
+    cls_lines.extend(eval_block.splitlines())
+    if update_block:
+        cls_lines.append("")
+        cls_lines.extend(update_block.splitlines())
+
+    return "\n".join(cls_lines)
+
+
+# -----------------------------------------------------------------------------
+# Class methods.
+# -----------------------------------------------------------------------------
+
+
+def _emit_init_signature(spec: MechSpec) -> str:
+    parts = ["self", "problem", "*", "tags=None"]
+    for p in spec.parameters:
+        default = p.default if p.default is not None else 0.0
+        parts.append(f"{p.name}={default}")
+    if spec.nonspecific_currents:
+        parts.append('nonspecific_carrier="Cl"')
+    parts.append("celsius=6.3")
+    parts.append("time_steps_ODE=25")
+    return ", ".join(parts)
+
+
+def _emit_init_body(spec: MechSpec) -> str:
+    """Constructor body: stash parameters in NEURON units + SI versions."""
+    lines = [
+        "super().__init__(problem, tags)",
+    ]
+    for p in spec.parameters:
+        lines.append(f"self.{p.name} = float({p.name})  # {p.units or '<unitless>'}")
+        si = _si_factor_for_unit(p.units)
+        if si != 1.0:
+            lines.append(
+                f"self._{p.name}_si = self.{p.name} * {si}  # {p.units} -> SI"
+            )
+    if spec.nonspecific_currents:
+        lines.append("self.nonspecific_carrier = nonspecific_carrier")
+    lines.append("self.celsius = float(celsius)")
+    lines.append("self.time_steps_ODE = int(time_steps_ODE)")
+    lines.append("self._dt_ode_s = problem.dt.value / self.time_steps_ODE")
+    lines.append("self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms")
+    return "\n".join(lines)
+
+
+def _emit_method_init(spec: MechSpec) -> str:
+    """`_init` — allocate STATE Functions, run INITIAL to seed them."""
+    lines = [
+        "    def _init(self):",
+        '        """Allocate STATE Functions and run INITIAL block."""',
+        "        p = self.problem",
+    ]
+    if not spec.states:
+        lines.append("        # no STATE variables")
+        return "\n".join(lines)
+
+    for s in spec.states:
+        lines.append(f'        p._{spec.suffix}_{s} = dfx.fem.Function(p.V); p._{spec.suffix}_{s}.name = "{spec.suffix}_{s}"')
+
+    if spec.initial_body_ast is not None:
+        # Run the INITIAL block as a scalar evaluation at v_init, then
+        # broadcast to the per-DOF arrays.
+        lines.append("")
+        lines.append("        # Translated INITIAL block (scalar-evaluated at v_init).")
+        lines.append("        v = float(p.phi_m_init.value) * 1000.0  # V -> mV")
+        lines.append("        celsius = self.celsius")
+        # Local names (m, h, n) need to exist as scalars before
+        # assignment. Translate the INITIAL body — it'll call rates(v)
+        # then assign m=minf etc.
+        for line in translate_block(spec.initial_body_ast):
+            lines.extend(_inline_initial_line(line, spec))
+        # Broadcast to the arrays.
+        for s in spec.states:
+            lines.append(f"        p._{spec.suffix}_{s}.x.array[:] = float({s})")
+    return "\n".join(lines)
+
+
+def _emit_method_eval(spec: MechSpec) -> str:
+    """`_eval(ion_idx)` — per-ion current contribution as UFL.
+
+    Routes voltage-gated currents through their declared ion (USEION na
+    WRITE ina → Na current = gnabar * <gating> * (phi_m - ENa)) and
+    NONSPECIFIC currents through ``self.nonspecific_carrier`` (default
+    Cl).
+    """
+    lines = [
+        "    def _eval(self, ion_idx):",
+        '        """Per-ion membrane channel current density (UFL, A/m²)."""',
+        "        p = self.problem",
+        "        ion = p.ion_list[ion_idx]",
+        "        name = ion['name']",
+        "        # cgx per-ion leak (zero out in problem config for exact NMODL semantics)",
+        "        g = ion['g_leak']",
+    ]
+
+    # Map ion-name → list of UFL expressions for voltage-gated conductance contribs.
+    # We extract from the BREAKPOINT block: assignments like `ina = gna*(v-ena)`
+    # tell us which gnar→ion current goes where. Simpler: walk the BREAKPOINT
+    # for assignments `<i_var> = <expr>` and the spec.ions tells us i_var → ion.
+    bp_currents = _extract_breakpoint_currents(spec)
+    for ion in spec.ions:
+        for write_var in ion.write:
+            if write_var in bp_currents:
+                # Express the channel-current as g_<chan> * (phi_m - E_ion)
+                # using the post-Sympy CONDUCTANCE hint forms from BREAKPOINT.
+                gating_expr = _gating_expr_for_ion(spec, ion.name, bp_currents[write_var])
+                if gating_expr is not None:
+                    si_param_name = _si_param_for_gating(spec, gating_expr)
+                    cap_ion = ion.name.capitalize()
+                    lines.append(f"        if name == '{cap_ion}':")
+                    states_expr = " * ".join(f"p._{spec.suffix}_{s}" for s in _states_in_gating(spec, gating_expr))
+                    lines.append(f"            g = g + {si_param_name} * {states_expr}")
+                    lines.append("            return g * (p.phi_m_prev - ion['E'])")
+    # Nonspecific current routed through nonspecific_carrier.
+    if spec.nonspecific_currents:
+        # Use first nonspecific current's params (gl, el).
+        # Heuristic: find PARAMETERs gl and el in spec.parameters; use _gl_si and _el_si.
+        gl_si = "self._gl_si" if any(p.name == "gl" for p in spec.parameters) else "0.0"
+        el_si = "self._el_si" if any(p.name == "el" for p in spec.parameters) else "0.0"
+        lines.append("        if name == self.nonspecific_carrier:")
+        lines.append(f"            return g * (p.phi_m_prev - ion['E']) + {gl_si} * (p.phi_m_prev - {el_si})")
+    lines.append("        return self.zero")
+    return "\n".join(lines)
+
+
+def _emit_method_update_gating(spec: MechSpec) -> str:
+    """`update_gating_variables` — vectorized substep on STATE arrays."""
+    if not spec.states or spec.derivative_body_ast is None:
+        return ""
+
+    lines = [
+        "    def update_gating_variables(self):",
+        '        """Vectorized Rush-Larsen substep using post-Sympy DERIVATIVE."""',
+        "        p = self.problem",
+        "        v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)",
+        "        celsius = self.celsius",
+        "        dt = self._dt_ode_ms",
+    ]
+
+    # The DERIVATIVE block calls `rates(v)` and then assigns each STATE's update.
+    # Strategy: run the rates() call once outside the substep loop (V is held
+    # constant during update_gating_variables) and re-read STATE arrays inside.
+
+    deriv_lines = translate_block(spec.derivative_body_ast)
+
+    # Split into "setup" (rates call etc.) and "state-update" (assignments to STATE names).
+    setup_lines: list[str] = []
+    update_lines: list[str] = []
+    for ln in deriv_lines:
+        target = _assignment_target(ln)
+        if target in spec.states:
+            update_lines.append(ln)
+        else:
+            setup_lines.append(ln)
+
+    # Setup: e.g. `rates(v)` → call our procedure helper, capture its return dict.
+    for ln in setup_lines:
+        # Rewrite a bare `rates(v)` (or whatever procedure is called) into a
+        # capture: `rates_out = rates(v)` and then unpack into local names.
+        proc_name, args_text = _split_call(ln)
+        if proc_name and any(p.name == proc_name for p in spec.procedures):
+            extra = _proc_extra_args(spec, proc_name)
+            full_args = args_text
+            if extra:
+                full_args = f"{args_text}, " + ", ".join(extra) if args_text else ", ".join(extra)
+            lines.append(f"        rates_out = {proc_name}({full_args})")
+            for output_name in _proc_output_names(spec, proc_name):
+                lines.append(f"        {output_name} = rates_out['{output_name}']")
+        else:
+            lines.append(f"        {ln}")
+
+    # The substep loop: pull current STATE values, apply update, write back.
+    state_locals = ", ".join(spec.states)
+    state_loc_vars = [f"loc_{s}" for s in spec.states]
+    cm_lines = ", ".join(
+        f"p._{spec.suffix}_{s}.x.petsc_vec.localForm() as loc_{s}"
+        for s in spec.states
+    )
+    lines.append(f"        with {cm_lines}:")
+    lines.append(f"            for _ in range(self.time_steps_ODE):")
+    for s in spec.states:
+        lines.append(f"                {s} = loc_{s}[:]")
+    for ln in update_lines:
+        lines.append(f"                {ln}")
+    for s in spec.states:
+        lines.append(f"                loc_{s}[:] = {s}")
+
+    return "\n".join(lines)
+
+
+# -----------------------------------------------------------------------------
+# AST analysis helpers.
+# -----------------------------------------------------------------------------
+
+
+def _collect_local_names(stmt_block) -> set[str]:
+    """Names declared in any LocalListStatement in the given block."""
+    out: set[str] = set()
+    for stmt in stmt_block.statements:
+        if stmt.get_node_type_name() == "LocalListStatement":
+            for v in stmt.variables:
+                # LocalVar.name → Identifier.value (String).value
+                try:
+                    out.add(v.name.value.value)
+                except AttributeError:
+                    pass
+    return out
+
+
+def _collect_assigned_names(stmt_block) -> set[str]:
+    """Names that appear as the LHS of an assignment in the block."""
+    out: set[str] = set()
+    for stmt in stmt_block.statements:
+        if stmt.get_node_type_name() != "ExpressionStatement":
+            continue
+        expr = stmt.expression
+        # Unwrap WrappedExpression / DiffEqExpression
+        while expr.get_node_type_name() in ("WrappedExpression", "DiffEqExpression"):
+            expr = expr.expression
+        if expr.get_node_type_name() == "BinaryExpression":
+            try:
+                op_text = expr.op.eval()
+            except Exception:
+                op_text = ""
+            if op_text == "=":
+                lhs_text = _nmodl.to_nmodl(expr.lhs).strip()
+                out.add(lhs_text)
+    return out
+
+
+def _extract_breakpoint_currents(spec: MechSpec) -> dict[str, str]:
+    """From the post-Sympy BREAKPOINT, return {current_var: rhs_expr} text mapping.
+
+    e.g. for hh.mod we get {'gna': 'gnabar*m*m*m*h', 'ina': 'gna*(v-ena)',
+    'gk': 'gkbar*n*n*n*n', ...}.
+    """
+    out: dict[str, str] = {}
+    if spec.breakpoint_body_ast is None:
+        return out
+    for stmt in spec.breakpoint_body_ast.statements:
+        if stmt.get_node_type_name() != "ExpressionStatement":
+            continue
+        expr = stmt.expression
+        while expr.get_node_type_name() in ("WrappedExpression", "DiffEqExpression"):
+            expr = expr.expression
+        if expr.get_node_type_name() != "BinaryExpression":
+            continue
+        try:
+            if expr.op.eval() != "=":
+                continue
+        except Exception:
+            continue
+        lhs = _nmodl.to_nmodl(expr.lhs).strip()
+        rhs = _nmodl.to_nmodl(expr.rhs).strip()
+        out[lhs] = rhs
+    return out
+
+
+def _gating_expr_for_ion(spec: MechSpec, ion_name: str, write_var_rhs: str) -> str | None:
+    """Given the rhs of e.g. `ina = gna*(v-ena)`, find the conductance var (`gna`)
+    and return its rhs from BREAKPOINT (e.g. `gnabar*m*m*m*h`).
+    """
+    bp = _extract_breakpoint_currents(spec)
+    # Match patterns like "<gvar>*(v-<ena>)" → extract <gvar>
+    import re
+    m = re.match(r"\s*(\w+)\s*\*\s*\(", write_var_rhs)
+    if not m:
+        return None
+    gvar = m.group(1)
+    return bp.get(gvar)
+
+
+def _si_param_for_gating(spec: MechSpec, gating_expr: str) -> str:
+    """Given a gating expression like `gnabar*m*m*m*h`, find the SI-converted
+    parameter reference (e.g. `self._gnabar_si`)."""
+    # The first token in the expression is the conductance density param.
+    tokens = gating_expr.replace("*", " ").split()
+    if not tokens:
+        return "self.zero"
+    pname = tokens[0]
+    if any(p.name == pname for p in spec.parameters):
+        return f"self._{pname}_si"
+    return "self.zero"
+
+
+def _states_in_gating(spec: MechSpec, gating_expr: str) -> list[str]:
+    """Return the STATE variable names appearing in a gating expression,
+    counted with multiplicity (e.g. `m*m*m*h` → ['m','m','m','h'])."""
+    out: list[str] = []
+    for tok in gating_expr.replace("*", " ").split():
+        if tok in spec.states:
+            out.append(tok)
+    return out
+
+
+def _proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
+    """Output names for the named procedure (sorted; matches what the
+    generated procedure helper returns)."""
+    proc = next((p for p in spec.procedures if p.name == proc_name), None)
+    if proc is None:
+        return []
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    return sorted(name for name in assigned if name not in locals_set)
+
+
+def _proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
+    """Free-variable args for the named procedure (sorted, matches signature)."""
+    proc = next((p for p in spec.procedures if p.name == proc_name), None)
+    if proc is None:
+        return []
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    body_lines = translate_block(proc.body_ast)
+    return sorted(_free_variables(body_lines, declared=locals_set | assigned | set(proc.args)))
+
+
+# Names that should never be considered free variables (Python keywords,
+# numpy aliases, NMODL operators we leave alone, helpers we emit, our own
+# function calls). Anything not here and not declared in the body is a
+# free variable that must be supplied by the caller.
+_NOT_FREE_VARS = frozenset({
+    "np", "self", "True", "False", "None",
+    "and", "or", "not", "is", "in", "if", "else", "elif",
+    "for", "while", "return", "pass", "with", "as", "def", "class",
+})
+
+import re as _re
+
+def _free_variables(body_lines: list[str], *, declared: set[str]) -> set[str]:
+    """Return identifier names appearing in `body_lines` but not in `declared`.
+
+    Used to detect NMODL GLOBALs (celsius, dt, etc.) referenced inside a
+    PROCEDURE body but not assigned or declared LOCAL — they must become
+    explicit args to the generated helper.
+    """
+    seen: set[str] = set()
+    for ln in body_lines:
+        for tok in _re.findall(r"\b[A-Za-z_][A-Za-z_0-9]*\b", ln):
+            if tok in declared or tok in _NOT_FREE_VARS:
+                continue
+            if tok.isdigit():
+                continue
+            seen.add(tok)
+    # Strip names that are immediately followed by `(` — function calls
+    # we emit at module level (vtrap, rates) or builtins. We require the
+    # caller to pass *values*, not function references.
+    callable_names: set[str] = set()
+    for ln in body_lines:
+        for m in _re.finditer(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", ln):
+            callable_names.add(m.group(1))
+    return seen - callable_names
+
+
+def _assignment_target(line: str) -> str | None:
+    """Best-effort: extract the LHS of a simple Python `<name> = ...` line."""
+    import re
+    m = re.match(r"^\s*(\w+)\s*=\s*", line)
+    return m.group(1) if m else None
+
+
+def _split_call(line: str) -> tuple[str | None, str]:
+    """If `line` is a bare `name(args)` call, return (name, args_text).
+    Otherwise (None, '')."""
+    import re
+    m = re.match(r"^\s*(\w+)\s*\((.*)\)\s*$", line.strip())
+    return (m.group(1), m.group(2)) if m else (None, "")
+
+
+def _inline_initial_line(line: str, spec: MechSpec) -> list[str]:
+    """Convert a translated INITIAL line for use inside `_init`.
+
+    Bare procedure calls like `rates(v)` get rewritten to capture the
+    return dict and unpack outputs as locals, mirroring NMODL semantics.
+    Other lines (assignments) pass through unchanged.
+    """
+    proc_name, args_text = _split_call(line)
+    if proc_name and any(p.name == proc_name for p in spec.procedures):
+        extra = _proc_extra_args(spec, proc_name)
+        full_args = args_text
+        if extra:
+            full_args = f"{args_text}, " + ", ".join(extra) if args_text else ", ".join(extra)
+        out = [f"        rates_out = {proc_name}({full_args})"]
+        for output_name in _proc_output_names(spec, proc_name):
+            out.append(f"        {output_name} = rates_out['{output_name}']")
+        return out
+    return [f"        {line}"]
+
+
+# -----------------------------------------------------------------------------
+# Misc helpers.
+# -----------------------------------------------------------------------------
+
+
+def _class_name_for(suffix: str) -> str:
+    """`hh` → `HHGenerated`, `pas` → `PasGenerated`, etc."""
+    return suffix[0].upper() + suffix[1:] + "Generated"
+
+
+def _si_factor_for_unit(units: str | None) -> float:
+    """Multiplicative factor to convert NEURON units to SI.
+
+    Returns 1.0 if we don't have a specific conversion (caller treats it
+    as already-SI). Recognized:
+      S/cm2 → S/m²:  ×1e4
+      mV    → V:     ×1e-3
+      ms    → s:     ×1e-3
+      mA/cm2 → A/m²: ×10
+    """
+    if not units:
+        return 1.0
+    u = units.strip().replace(" ", "")
+    table = {
+        "S/cm2": 1e4,
+        "mho/cm2": 1e4,
+        "mV": 1e-3,
+        "ms": 1e-3,
+        "mA/cm2": 10.0,
+    }
+    return table.get(u, 1.0)

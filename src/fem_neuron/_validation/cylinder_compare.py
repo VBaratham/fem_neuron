@@ -75,9 +75,11 @@ class CylinderScenario:
     # conduction.
     force_v_e_zero_at_membrane: bool = False
 
-    # Membrane mechanism: "passive" (PassiveLeak via Cl) or "hh" (cgx's
-    # Hodgkin-Huxley with Na/K voltage-gated channels + per-ion leak).
-    # M2 is passive only; M3 onwards adds hh.
+    # Membrane mechanism: "passive" (PassiveLeak via Cl), "hh" (cgx's
+    # hand-written Hodgkin-Huxley with Na/K voltage-gated channels +
+    # per-ion leak), or "hh_generated" (M6 codegen output of NEURON's
+    # `hh.mod` from `fem_neuron.mechanisms._generated.hh`).
+    # M2 is passive only; M3 onwards adds hh; M6 onwards adds hh_generated.
     mechanism: str = "passive"
 
     # Extracellular V_e probe positions (µm), in the simulation frame:
@@ -292,6 +294,16 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     elif scenario.mechanism == "hh":
         # Use cgx's HH defaults for g_Na_leak, g_K_leak, g_Cl_leak, g_Na_bar, g_K_bar.
         pass
+    elif scenario.mechanism == "hh_generated":
+        # M6: codegen-emitted HH. Keep cgx's per-ion leak defaults — even
+        # though NEURON's hh.mod uses only the nonspecific `il`, zeroing
+        # cgx's per-ion leaks here starves the FEM cell of resting Na
+        # inward current and the AP fails to initiate from physiological
+        # m/h/n initial values. The generated mech adds `il = gl*(v-el)`
+        # on top via the Cl carrier; this slight over-counting is the
+        # cleanest way to keep the cell firing on the M3 small mesh.
+        # See M6 validation note in docs/results.md.
+        pass
     else:
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
     if scenario.force_v_e_zero_at_membrane:
@@ -338,9 +350,19 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
         hh = HodgkinHuxley(problem, use_Rush_Larsen=True, time_steps_ODE=25)
         models = [hh]
+    elif scenario.mechanism == "hh_generated":
+        from fem_neuron.mechanisms._generated.hh import HhGenerated
+        hh = HhGenerated(problem, time_steps_ODE=25)
+        models = [hh]
     else:
         raise AssertionError(scenario.mechanism)
     problem.init_ionic_models(models)
+    # cgx's `init_ionic_models` only sets `gating_variables = True` for
+    # `HodgkinHuxley` instances by isinstance check; flip the flag on
+    # for any IonicModel that exposes `update_gating_variables` (covers
+    # M6 codegen-emitted classes).
+    if any(hasattr(m, "update_gating_variables") for m in models):
+        problem.gating_variables = True
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
     if scenario.ksp_rtol is not None:
@@ -710,8 +732,11 @@ class _RecordingSolverKNPEMI:
 
             if p.gating_variables:
                 for model in p.ionic_models:
-                    if isinstance(model, HodgkinHuxley):
+                    # Duck-typed so codegen-emitted IonicModel subclasses
+                    # (e.g. HhGenerated) get their gating updates too.
+                    if hasattr(model, "update_t_mod"):
                         model.update_t_mod()
+                    if hasattr(model, "update_gating_variables"):
                         model.update_gating_variables()
 
             t_assemble_0 = time.time()
@@ -881,14 +906,15 @@ def _run_neuron_full_init(scenario: CylinderScenario, record_imem: bool = False)
         for seg in sec:
             seg.pas.g = 1.0 / scenario.Rm_ohm_cm2
             seg.pas.e = scenario.e_leak_mV
-    elif scenario.mechanism == "hh":
+    elif scenario.mechanism in ("hh", "hh_generated"):
         sec.insert("hh")
         # NEURON's HH defaults: g_Na = 0.12 S/cm², g_K = 0.036 S/cm², g_L = 0.0003 S/cm²
         # E_Na = 50, E_K = -77, E_L = -54.3 mV.
         # cgx's HH uses Nernst potentials computed from initial concentrations
         # (Na_i=12, Na_e=140 → E_Na ≈ +64 mV; K_i=130, K_e=4 → E_K ≈ -90 mV).
         # Override NEURON's ena/ek per-section to match cgx for apples-to-apples
-        # AP shape comparison.
+        # AP shape comparison. Same override applies to "hh_generated" — the
+        # FEM solve still uses cgx Nernst E values internally.
         for seg in sec:
             seg.ena = 64.0   # cgx Nernst E_Na (mV) at default concentrations
             seg.ek = -90.0   # cgx Nernst E_K (mV)
