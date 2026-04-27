@@ -187,3 +187,59 @@ def test_y_junction_swc_end_to_end_through_shim(tmp_path):
         f"V_m at mirror daughter midpoints differs by up to {diff:.3f} mV "
         f"(should be << 1 mV for a symmetric Y)"
     )
+
+
+def test_import3d_swc_read_loads_sections(tmp_path):
+    """The HOC pattern h.Import3d_SWC_read().input(path).instantiate(None)
+    should populate h._sections with connected sections."""
+    from fem_neuron import h
+    _reset_shim_state(h)
+
+    rows = [
+        (1, 1, 0.0, 0.0, 0.0, 5.0, -1),
+        (2, 3, 0.0, 0.0, 50.0, 1.0, 1),
+        (3, 3, 0.0, 50.0, 50.0, 1.0, 2),
+    ]
+    swc_path = tmp_path / "linear.swc"
+    with open(swc_path, "w") as f:
+        for r in rows:
+            f.write(" ".join(str(c) for c in r) + "\n")
+
+    importer = h.Import3d_SWC_read()
+    importer.input(str(swc_path))
+    importer.instantiate(None)
+
+    # 3 SWC points → 1 section (linear chain) since there are no branches
+    assert len(h._sections) == 1
+
+
+def test_import3d_gui_pattern(tmp_path):
+    """The wrapper pattern h.Import3d_GUI(importer, 0).instantiate(None)
+    should also work and produce equivalent sections."""
+    from fem_neuron import h
+    _reset_shim_state(h)
+
+    rows = [
+        (1, 1, 0.0, 0.0, 0.0, 5.0, -1),
+        (2, 3, 0.0, 0.0, 50.0, 2.0, 1),
+        (3, 3, 100.0, 0.0, 50.0, 2.0, 2),   # branches off
+        (4, 3, -100.0, 0.0, 50.0, 2.0, 2),  # branches off
+    ]
+    swc_path = tmp_path / "y.swc"
+    with open(swc_path, "w") as f:
+        for r in rows:
+            f.write(" ".join(str(c) for c in r) + "\n")
+
+    importer = h.Import3d_SWC_read()
+    importer.input(str(swc_path))
+    gui = h.Import3d_GUI(importer, 0)
+    gui.instantiate(None)
+
+    assert len(h._sections) == 3   # soma + 2 daughters
+
+
+def test_import3d_neurolucida3_raises_not_implemented():
+    from fem_neuron import h
+    import pytest as _pt
+    with _pt.raises(NotImplementedError, match="Neurolucida"):
+        h.Import3d_Neurolucida3()

@@ -395,6 +395,41 @@ class _HFacade:
                 f"Real HOC interpretation is far out of scope."
             )
 
+    # --- Import3d_* HOC compatibility (M4 stage 5) ---
+    #
+    # Many published Python-NEURON scripts import morphologies via
+    #
+    #     imp = h.Import3d_SWC_read()
+    #     imp.input("file.swc")
+    #     gui = h.Import3d_GUI(imp, 0)
+    #     gui.instantiate(None)
+    #
+    # We support that pattern by mapping Import3d_SWC_read.input → our
+    # `morphology.parse_swc`, and instantiate → the same logic
+    # `morphology.load_swc` uses to build connected `_Section` trees.
+    # Output sections are appended to `h._sections`, the same place
+    # `h.Section()` puts them, so the rest of the shim sees them.
+
+    def Import3d_SWC_read(self):
+        return _Import3dSWCRead(parent_h=self)
+
+    def Import3d_GUI(self, importer, _flag=0):
+        if not hasattr(importer, "_instantiate"):
+            raise TypeError(
+                f"Import3d_GUI expects an Import3d_*_read importer; "
+                f"got {type(importer).__name__}"
+            )
+        return _Import3dGUI(importer, parent_h=self)
+
+    def Import3d_Neurolucida3(self):
+        raise NotImplementedError(
+            "Import3d_Neurolucida3 is not yet implemented. fem_neuron currently "
+            "loads only SWC; convert your .asc to .swc (e.g., via NEURON's HOC "
+            "Import3d_Neurolucida3 once, exporting the resulting Sections to "
+            "an SWC file) and use Import3d_SWC_read instead. Tracked at M4 "
+            "stage 5b in PROJECT_PLAN.md."
+        )
+
     # --- 3D geometry (M4 stage 3) ---
 
     def pt3dclear(self, *, sec: _Section):
@@ -735,6 +770,59 @@ class _HFacade:
             f"fem_neuron.h.{name} is not yet implemented. "
             f"See PROJECT_PLAN.md for the planned API surface and milestones."
         )
+
+
+# =============================================================================
+# Import3d_* HOC compatibility (M4 stage 5)
+# =============================================================================
+
+
+class _Import3dSWCRead:
+    """Mirrors HOC's `Import3d_SWC_read` — a two-phase importer:
+    `.input(path)` parses the SWC file, `.instantiate(_)` builds connected
+    `_Section`s and appends them to `h._sections` (so subsequent shim API
+    calls see them).
+    """
+
+    def __init__(self, parent_h: "_HFacade"):
+        self._parent_h = parent_h
+        self._swc_path: str | None = None
+
+    def input(self, path):
+        """Phase 1: read the SWC file. Mirrors HOC's importer.input(path).
+
+        We just record the path here; actual parsing happens at
+        instantiate time so the user can chain .input → .instantiate
+        like NEURON's flow.
+        """
+        self._swc_path = str(path)
+
+    def instantiate(self, _target=None):
+        """Phase 2: build connected `_Section` objects from the SWC file."""
+        return self._instantiate(_target)
+
+    def _instantiate(self, _target):
+        if self._swc_path is None:
+            raise RuntimeError(
+                "Call importer.input(path) before instantiate()."
+            )
+        from fem_neuron.morphology import load_swc
+        load_swc(self._swc_path)        # pushes sections into h._sections
+        return None
+
+
+class _Import3dGUI:
+    """Mirrors HOC's `Import3d_GUI(importer, flag)` — a thin wrapper that
+    forwards `.instantiate` to the underlying importer. Real NEURON's
+    Import3d_GUI also draws a GUI; we ignore that.
+    """
+
+    def __init__(self, importer, parent_h: "_HFacade"):
+        self._importer = importer
+        self._parent_h = parent_h
+
+    def instantiate(self, target=None):
+        return self._importer._instantiate(target)
 
 
 def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:
