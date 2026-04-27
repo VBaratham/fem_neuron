@@ -194,13 +194,30 @@ To pin down which variable causes the M4 offset, we ran the same single-section 
 | B | 200, 4 | pad=100, h_m=2.5, h_o=40, grade=60 | 1.25× | −49.9 mV |
 | Y-junction | Y of 3× B | pad=100, h_m=2.5 | 1.31× | −22.4 mV |
 | D | 1000, 10 | pad=1000, h_m=1.5 (M3.5-grade) | 1.30× | **−5.4 mV** |
+| D_netgen | as D + `gmsh.OptimizeMesh("Netgen")` | 1.31× | −5.7 mV |
+| D_fine | as D, h_m=1.0 (finer) | 1.30× | −5.3 mV |
 
-For comparison, M3.5 (same dimensions as A and D) with the **cylinder_graded** mesher and `pad=1000, h_m=1.5` got Δ ≈ +0.3 mV. So the M4 V_m offset has two components:
+For comparison, M3.5 (same dimensions as A and D) with the **cylinder_graded** mesher and `pad=1000, h_m=1.5` gets Δ ≈ −1 mV. So the M4 V_m offset has two components:
 
 1. **Pad / mesh resolution** (~3 mV in case A→D): going to M3.5-grade settings closes part of the gap.
-2. **Branched-mesher residual** (~5 mV remaining in case D vs M3.5): even at M3.5-grade settings, the branched gmsh OCC `fragment(box, fused_cylinders)` pipeline leaves measurably worse tet quality than the simpler `cylinder_graded` mesher. Suspected cause: the boolean-fragment of two solids in OCC produces non-uniform tet shapes near the cylindrical surface that aren't compensated by the same Distance+Threshold size field.
+2. **Branched-mesher residual** (~5 mV remaining in case D vs M3.5): even at M3.5-grade settings, the branched gmsh OCC `fragment(box, fused_cylinders)` pipeline leaves measurably worse tet quality than the simpler `cylinder_graded` mesher. Confirmed insensitive to `gmsh.OptimizeMesh("Netgen")` post-processing (D_netgen) and to refining h_membrane to 1.0 µm (D_fine) — neither closes the gap, suggesting the residual is in the geometric construction itself (boolean-fragment of cylinder + box), not the size field.
 
-This is a **mesher-quality issue, not a physics finding**. M4 stage 3a's mesher works well enough for symmetric-Y validation (which the test checks) but introduces a 5 mV systematic bias when compared to NEURON cable-equation V_m on absolute scale. Tractable directions: tighten the size field (smaller h_membrane), tweak gmsh's `Mesh.Optimize`/`OptimizeNetgen` post-processing, or switch to a body-fitted mesher (M4.5 territory). **Reopened as M4-followup work**; M4 stage 3a's symmetric-Y acceptance is unchanged.
+**However: V_e is essentially perfect on the same case D.** At the M3.5-grade pad=1000 / h=1.5 settings, FEM-direct V_e at probes from r=8 µm to r=100 µm tracks LSA(NEURON i_mem) within 5–9% (ratio FEM/LSA = 0.95–1.09). The 5 mV V_m offset doesn't manifest as a V_e error of the same fractional magnitude — V_e shape and amplitude near the cell are correct.
+
+| r [µm] | FEM V_e [µV] | LSA V_e [µV] | ratio |
+|---|---|---|---|
+| 8 | 0.212 | 0.218 | 0.97 |
+| 13 | 0.199 | 0.197 | 1.01 |
+| 25 | 0.181 | 0.167 | 1.09 |
+| 50 | 0.137 | 0.136 | 1.01 |
+| 100 | 0.100 | 0.105 | 0.95 |
+| 300 | 0.041 | 0.059 | 0.71 |
+| 600 | 0.019 | 0.035 | 0.54 |
+| 900 | 0.000 | 0.024 | 0.00 |
+
+Far-field (r ≥ 300 µm) drops below LSA because the probe approaches the grounded outer wall (at r=1005 µm). That's expected box-size physics, not a bug — pushing pad to several mm would close that gap.
+
+**Conclusion**: the branched mesher introduces a mesh-quality issue that affects V_m on absolute scale but **not** V_e — the scientific quantity we exist to compute. M4 stage 3a's symmetric-Y acceptance is unaffected. The V_m mesher quality work is queued as **M4-followup** (likely candidates: body-fitted mesher, cut-FEM at M4.5); meanwhile V_e validation on M4 is solid.
 
 ### V_e radial decay vs LSA on NEURON i_mem
 

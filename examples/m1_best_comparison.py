@@ -79,8 +79,18 @@ def main():
         neu.extra["imem_recording"].imem_st, sigma_S_per_m=sigma, r_min_um=1.0,
     ) * 1e6   # → µV
 
-    # LSA on FEM i_mem (computed from V_m via passive cable model)
-    fem_imem = fem_passive_imem_from_vm(fem, scen)
+    # LSA on FEM i_mem (computed from V_m via passive cable model).
+    sample_x_um = np.asarray(scen.sample_x_norm) * scen.L_um
+    fem_imem = fem_passive_imem_from_vm(
+        L_um=scen.L_um,
+        radius_um=scen.diam_um / 2.0,
+        g_leak_S_per_m2=scen.g_leak_S_per_m2,
+        e_leak_mV=scen.e_leak_mV,
+        Cm_F_per_m2=scen.Cm_uF_cm2 * 1e-2,
+        V_m_xt_V=fem.V_m_xt_V,
+        sample_x_um=sample_x_um,
+        t_s=fem.t_s,
+    )
     V_e_lsa_fem = line_source_potential(
         probes_arr, fem_imem.p1_um, fem_imem.p2_um, fem_imem.imem_st,
         sigma_S_per_m=sigma, r_min_um=1.0,
