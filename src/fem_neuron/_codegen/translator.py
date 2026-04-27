@@ -158,6 +158,16 @@ def _translate_expression_statement(stmt) -> list[str]:
     if ekind == "BinaryExpression" and _binop_text(expr) == "=":
         target = _nmodl.to_nmodl(expr.lhs).strip()
         rhs = translate_expression(_nmodl.to_nmodl(expr.rhs))
+        if target.endswith("'"):
+            # NMODL prime-notation `<state>' = <rhs>` — a derivative
+            # equation that Sympy's solvers couldn't reduce to closed
+            # form (e.g. cad.mod's piecewise-non-linear DERIVATIVE
+            # under `derivimplicit`). Emit a forward Euler step. The
+            # caller is responsible for having `dt` in scope (the
+            # generated `update_gating_variables` declares it from
+            # `self._dt_ode_ms`).
+            state = target[:-1]
+            return [f"{state} = {state} + dt * ({rhs})"]
         return [f"{target} = {rhs}"]
 
     if ekind in ("Solve", "SolveBlock"):
@@ -200,10 +210,18 @@ def _translate_if_statement(stmt) -> list[str]:
     else:
         else_lines = []
 
-    # Try the np.where shortcut.
+    # Try the np.where shortcut for two-branch IF/ELSE.
     where_form = _try_np_where(cond, then_lines, else_lines)
     if where_form is not None:
         return where_form
+
+    # Single-branch IF (no ELSE) with one assignment is a clamp pattern
+    # (e.g. cad.mod's `if (drive_channel <= 0) { drive_channel = 0 }`).
+    # Translate to `target = np.where(cond, then_expr, target)` so the
+    # body vectorizes when `target` is a numpy array.
+    where_clamp = _try_np_where_single_branch(cond, then_lines, else_lines)
+    if where_clamp is not None:
+        return where_clamp
 
     # Fall through to actual Python if/else.
     out = [f"if {cond}:"]
@@ -228,6 +246,26 @@ def _try_np_where(cond: str, then_lines: list[str], else_lines: list[str]) -> li
     then_expr = t_match.group("rhs")
     else_expr = e_match.group("rhs")
     return [f"{target} = np.where({cond}, {then_expr}, {else_expr})"]
+
+
+def _try_np_where_single_branch(
+    cond: str, then_lines: list[str], else_lines: list[str],
+) -> list[str] | None:
+    """Single-branch `if (cond) { x = val }` clamp idiom.
+
+    Translates to `x = np.where(cond, val, x)` — keeps `x` unchanged
+    where the condition fails, applies the new value where it holds.
+    Vectorizes correctly when `x` is a numpy array (which an inline
+    `if` doesn't).
+    """
+    if else_lines or len(then_lines) != 1:
+        return None
+    t_match = _ASSIGN_RE.match(then_lines[0])
+    if not t_match:
+        return None
+    target = t_match.group("target")
+    then_expr = t_match.group("rhs")
+    return [f"{target} = np.where({cond}, {then_expr}, {target})"]
 
 
 _ASSIGN_RE = re.compile(r"^(?P<target>\w+)\s*=\s*(?P<rhs>.+)$")

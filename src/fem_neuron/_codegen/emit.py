@@ -339,26 +339,43 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
 
     lines = [
         "    def update_gating_variables(self):",
-        '        """Vectorized Rush-Larsen substep using post-Sympy DERIVATIVE."""',
+        '        """Vectorized Rush-Larsen / forward-Euler substep using post-Sympy DERIVATIVE."""',
         "        p = self.problem",
         "        v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)",
-        "        celsius = self.celsius",
         "        dt = self._dt_ode_ms",
     ]
 
-    # The DERIVATIVE block calls `rates(v)` and then assigns each STATE's update.
-    # Strategy: run the rates() call once outside the substep loop (V is held
-    # constant during update_gating_variables) and re-read STATE arrays inside.
+    # Add `<param> = self.<param>` lines for any PARAMETER referenced
+    # in the body, plus `<name> = p._<name>` for ion-shared variables
+    # (NMODL ASSIGNED block / USEION READ targets like cai, ica, eca).
+    # Identifying these here keeps the body translator simple — it
+    # emits bare names; the function-scope plumbing makes them
+    # resolvable. `celsius` is also a NEURON GLOBAL; we always pull it
+    # if referenced, even when not in spec.parameters.
+    body_lines_raw = translate_block(spec.derivative_body_ast)
+    plumbing_lines = _free_var_plumbing_lines(spec, body_lines_raw)
+    lines.extend(plumbing_lines)
 
-    deriv_lines = translate_block(spec.derivative_body_ast)
+    deriv_lines = body_lines_raw
 
-    # Split into "setup" (rates call etc.) and "state-update" (assignments to STATE names).
+    # Split into three buckets, preserving source order within each:
+    #   - pre-loop: doesn't reference any STATE → setup that only depends on
+    #     v / parameters / ion-shared vars (e.g. `rates(v)`,
+    #     `drive_channel = -(10000)*ica/...`).
+    #   - in-loop: assigns to a STATE (the cnexp / forward-Euler update).
+    #   - post-loop: depends on a STATE but doesn't update one (e.g.
+    #     cad.mod's `cai = ca`, which propagates the new shell
+    #     concentration to the inter-mech ion-shared variable).
+    state_names = set(spec.states)
     setup_lines: list[str] = []
     update_lines: list[str] = []
+    post_loop_lines: list[str] = []
     for ln in deriv_lines:
         target = _assignment_target(ln)
-        if target in spec.states:
+        if target in state_names:
             update_lines.append(ln)
+        elif _line_references_states(ln, state_names):
+            post_loop_lines.append(ln)
         else:
             setup_lines.append(ln)
 
@@ -376,7 +393,10 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
             for output_name in _proc_output_names(spec, proc_name):
                 lines.append(f"        {output_name} = rates_out['{output_name}']")
         else:
-            lines.append(f"        {ln}")
+            # Detect ion-shared writes: `<ion_var> = <expr>` should also
+            # update `p._<ion_var>` so downstream mechs see the new value.
+            rewritten = _rewrite_ion_shared_assignment(ln, spec)
+            lines.append(f"        {rewritten}")
 
     # The substep loop: pull current STATE values, apply update, write back.
     state_locals = ", ".join(spec.states)
@@ -394,7 +414,23 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
     for s in spec.states:
         lines.append(f"                loc_{s}[:] = {s}")
 
+    # Post-loop: lines that depend on the now-updated STATE values.
+    # cad.mod's `cai = ca` lands here, which after ion-shared rewriting
+    # also propagates `p._cai = cai` so downstream mechs (kca) see the
+    # fresh shell-concentration this PDE step.
+    for ln in post_loop_lines:
+        lines.append(f"        {_rewrite_ion_shared_assignment(ln, spec)}")
+
     return "\n".join(lines)
+
+
+def _line_references_states(line: str, state_names: set[str]) -> bool:
+    """True if `line`'s text contains a STATE-variable name as a token."""
+    import re as _re_local
+    for s in state_names:
+        if _re_local.search(rf"\b{_re_local.escape(s)}\b", line):
+            return True
+    return False
 
 
 # -----------------------------------------------------------------------------
@@ -523,6 +559,77 @@ def _proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
         name for name in (assigned | rewrite_assigned)
         if name not in locals_set and not name.startswith("__")
     )
+
+
+def _ion_shared_names(spec: MechSpec) -> set[str]:
+    """Return all NEURON ion-shared variable names this mech references.
+
+    NMODL `USEION X READ a, b WRITE c` declares that `a, b, c` are
+    cross-mech variables shared via the ion `X`. Plus the conventional
+    names `i<ion>`, `e<ion>`, `<ion>i`, `<ion>o` are always shared
+    across mechs that USEION the same ion.
+    """
+    out: set[str] = set()
+    for ion in spec.ions:
+        out.update(ion.read)
+        out.update(ion.write)
+        # Conventional names by pattern. Use the ion name (e.g. "ca", "k")
+        # to derive `ica`, `eca`, `cai`, `cao` etc.
+        n = ion.name
+        out.update({f"i{n}", f"e{n}", f"{n}i", f"{n}o"})
+    return out
+
+
+def _free_var_plumbing_lines(spec: MechSpec, body_lines: list[str]) -> list[str]:
+    """Bring free variables into local scope before the body runs.
+
+    Returns a list of `        <name> = <source>` lines (each prefixed
+    with the function-body indent of 8 spaces). Routes:
+      - PARAMETERs (incl. `celsius`) → `self.<name>`
+      - `FARADAY` (NMODL UNITS constant) → `96485.0` (C/mol)
+      - Ion-shared NMODL vars (`ica`, `cai`, etc.) → `p._<name>`
+        (read from problem; the writer mech will set this)
+    Anything not matched is left as a bare reference — it'll AttributeError
+    at runtime, signaling a real codegen gap.
+    """
+    declared = set()  # nothing declared yet at function start
+    free = _free_variables(body_lines, declared=declared)
+    param_names = {p.name for p in spec.parameters}
+    ion_shared = _ion_shared_names(spec)
+
+    out: list[str] = []
+    for name in sorted(free):
+        if name in param_names:
+            out.append(f"        {name} = self.{name}")
+        elif name == "celsius":
+            out.append(f"        {name} = self.{name}")
+        elif name == "FARADAY":
+            out.append(f"        {name} = 96485.0  # C/mol")
+        elif name in ion_shared:
+            # Default to 0.0 so the body doesn't AttributeError before
+            # the writing mech has populated `_<name>`. Once the writer
+            # mech runs, `p._<name>` will be the up-to-date value.
+            out.append(f"        {name} = getattr(p, '_{name}', 0.0)")
+    return out
+
+
+def _rewrite_ion_shared_assignment(line: str, spec: MechSpec) -> str:
+    """If `line` assigns to a NMODL ion-shared name, also propagate to
+    `p._<name>` so downstream mechs see the new value.
+
+    Example: cad.mod's `cai = ca` becomes:
+        cai = ca; p._cai = cai
+    Compound expression so the local name still has the value (other
+    code in the body may reference it).
+    """
+    import re as _re_local
+    m = _re_local.match(r"^(\s*)([A-Za-z_]\w*)\s*=\s*(.+)$", line)
+    if not m:
+        return line
+    indent, target, rhs = m.group(1), m.group(2), m.group(3)
+    if target not in _ion_shared_names(spec):
+        return line
+    return f"{indent}{target} = {rhs}; p._{target} = {target}"
 
 
 def _assigned_from_lines(body_lines: list[str]) -> set[str]:

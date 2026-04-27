@@ -2,8 +2,16 @@
 
 **A drop-in NEURON replacement that solves a 3D finite-element EMI model for self-consistent intra- and extracellular potentials — without resorting to the line-source approximation.**
 
+```bash
+# nrnivmodl mod/
+python -m fem_neuron.compile_mods mod/
+```
+
 ```python
-from fem_neuron import h   # only line that changes
+# from neuron import h
+from fem_neuron import h
+
+# … rest of your script unchanged …
 ```
 
 ## Why
