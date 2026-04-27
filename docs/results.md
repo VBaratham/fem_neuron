@@ -8,7 +8,7 @@ What's been validated, what's still open. One section per validation script.
 - **M2 (h shim)**: drives the FEM stack from a NEURON-style API. Acceptance test confirms 0.000 mV difference between shim-driven and direct-driven simulations of the same scenario.
 - **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset, smaller now that M1 V_m gap is reduced.
 - **M3.5 (graded mesh + V_e validation)**: ✅ **passing**. Headline result on the M1 IClamp scenario with graded gmsh mesh + ecs_pad=1000 µm: LSA on NEURON i_mem and LSA on FEM i_mem **agree within ~5-7% across r=6 to r=900 µm at z=-300** — FEM and NEURON produce essentially the same membrane currents. **FEM-direct V_e tracks LSA within ~20%** (smooth log-radial decay), the remaining gap attributable to finite-box / mesh-resolution / time-discretization. Bonus: with mm-scale box, the unpatched and patched cgx Dirichlet paths give identical results — our `dirichlet_concentrations_at_wall=False` patch is only critical for small (≤100 µm) boxes.
-- **M4 (Y-junction passive)**: branched mesh + SWC ingest pipeline runs end-to-end. V_m **shape and tree-decay match NEURON exactly** (kinetics, time constant, monotonic decay from injection through branch point to tips, perfect symmetry between the two daughters). However, FEM V_m is **uniformly ~17–22 mV more depolarized than NEURON** across all six sample points — opposite-direction offset to M1 (where FEM was ~4 mV less depolarized due to Cl absorption). The **diagnostic** in `examples/m4_v_m_diagnostic.py` factored this into two parts: (1) ~3 mV of the gap closes by going from `pad=200/h_membrane=2.5` → `pad=1000/h=1.5` (M3.5-grade settings), and (2) a residual ~5 mV gap remains even at M3.5-grade settings — i.e., the **branched mesher's gmsh OCC fragment leaves measurably worse tet quality near the cable than the simpler cylinder_graded mesher**. FEM-direct V_e at bulk-ECS probes (r=6 to 90 µm at the parent midpoint) tracks LSA(NEURON i_mem) in radial-decay shape and ratio FEM/LSA ≈ 0.34–0.69, with staircasing near the cable from the coarse mesh. **Slice-video infrastructure** (`fem_neuron._validation.slice_movie`) shipped: per-timestep V_m (membrane DOF dots) + V_e (heatmap on a 2D slice through the cell), MP4 output via ffmpeg. Movies for M1/M3/M4 in `examples/figures/videos/`.
+- **M4 (Y-junction passive)**: branched mesh + SWC ingest pipeline runs end-to-end. With M3.5-grade mesh (pad=1000 µm, h=1.5 µm): **FEM-direct V_e tracks LSA(NEURON i_mem) within 1–4% across r=6–37 µm** (and 0.85–0.99 across the whole near-to-mid field r ≤ 145 µm) — Y-junction V_e validation passes. V_m shape, kinetics, tree-decay, and ch1/ch2 symmetry match NEURON; absolute V_m is shifted +11–13 mV uniformly across the tree. The **diagnostic** in `examples/m4_v_m_diagnostic.py` factored the V_m offset into three parts: (1) ~9 mV from box size — pad=100→1000 µm cut Y V_m gap from 22 mV → 11 mV, (2) ~5 mV is the branched-mesher residual seen even on a single straight cable (case D) — confirmed insensitive to `gmsh.OptimizeMesh("Netgen")` and to refining h_membrane to 1.0 µm, (3) ~6 mV is Y-junction-specific, attributable to the boolean-fuse step joining 3 cylinders at the branch point. The cylinder_graded mesher (no fuse) gets V_m within ~1 mV at the same M3.5-grade settings, so the residual is in the branched mesher's geometric construction, not the size field. **Slice-video infrastructure** (`fem_neuron._validation.slice_movie`) shipped: per-timestep V_m (membrane DOF dots) + V_e (heatmap on a 2D slice through the cell), MP4 output via ffmpeg. Movies for M1/M3/M4 in `examples/figures/videos/`.
 
 ### Resolution of earlier confusion (2026-04-26)
 
@@ -173,16 +173,18 @@ Cable lengths and mesh parameters were chosen to match what the M4 stage 3a Y-ju
 
 | Sample | NEURON V_m [mV] | FEM V_m [mV] | Δ (NEURON − FEM) [mV] |
 |---|---|---|---|
-| parent(0) (injection) | +1.93 | +24.33 | −22.40 |
-| parent(1) (branch point) | −4.63 | +13.23 | −17.86 |
-| ch1(0.5) | −5.60 | +11.45 | −17.05 |
-| ch2(0.5) | −5.60 | +11.36 | −16.96 |
-| ch1(1) (tip) | −5.93 | +10.85 | −16.77 |
-| ch2(1) (tip) | −5.93 | +10.67 | −16.59 |
+| parent(0) (injection) | +1.93 | +14.87 | **−12.94** |
+| parent(1) (branch point) | −4.63 | +6.49 | −11.12 |
+| ch1(0.5) | −5.60 | +5.28 | −10.88 |
+| ch2(0.5) | −5.60 | +5.26 | −10.86 |
+| ch1(1) (tip) | −5.93 | +4.85 | −10.77 |
+| ch2(1) (tip) | −5.93 | +4.83 | −10.76 |
 
-What's correct: the Y-junction topology (parent(0) most depolarized, monotonic decay to the tips, perfect symmetry between ch1 and ch2 within ~0.2 mV), the time constant, the steady-state plateau time, and V_init. So the cable physics, branch composition, and mesh connectivity are right.
+What's correct: the Y-junction topology (parent(0) most depolarized, monotonic decay to the tips, perfect symmetry between ch1 and ch2 within ~0.02 mV), the time constant, the steady-state plateau time, and V_init. So the cable physics, branch composition, and mesh connectivity are right.
 
-What's off: a **uniform ~17–22 mV positive offset** in FEM relative to NEURON across the whole tree. NEURON's deflection at parent(0) = 71.9 mV (R_input = ΔV/I = 71.9 mV / 0.5 nA = 143.9 MΩ); FEM's = 94.3 mV (R_input = 188.7 MΩ, ~31% higher). The membrane sees more voltage drop per unit injected current in FEM than NEURON, in the *opposite direction* to M1 (where FEM was 25% lower because Cl accumulation absorbed some I_inj before it reached the membrane).
+What's off: a **uniform ~11–13 mV positive offset** in FEM relative to NEURON across the whole tree. NEURON's deflection at parent(0) = 71.9 mV (R_input ≈ 144 MΩ); FEM's = 84.9 mV (R_input ≈ 170 MΩ, ~18% higher). The membrane sees more voltage drop per unit injected current in FEM than NEURON, in the *opposite direction* to M1.
+
+This is run at **pad=1000 µm, h_membrane=1.5 µm** — the same M3.5-grade settings that gave 5 mV gap on a single straight cable through the same branched mesher (case D in `m4_v_m_diagnostic.py`). So the Y-junction adds **~6–8 mV of additional V_m bias** beyond the single-cable case, attributable to the boolean-fuse step joining 3 cylinders at the branch point. Earlier small-pad result on the same Y-junction (pad=100 µm) was 17–22 mV; pushing pad to 1000 µm cut that roughly in half. We did not test pad >1000 µm (gmsh's OCC fragment was finicky on bigger Y-junction geometries on this machine).
 
 ### `examples/m4_v_m_diagnostic.py` — factoring the V_m offset
 
@@ -223,22 +225,26 @@ Far-field (r ≥ 300 µm) drops below LSA because the probe approaches the groun
 
 ![M4 V_e FEM vs LSA](../examples/figures/m4_y_junction_v_e.png)
 
-Eight log-spaced probes at perpendicular distance r ∈ {6, 9, 13, 19, 28, 42, 61, 90} µm from the parent midpoint (at z=100, y-direction). FEM-direct V_e read from bulk-ECS DOFs (membrane DOFs excluded so we don't get the membrane-side trace).
+Twelve log-spaced probes at perpendicular distance r ∈ [6, 900] µm from the parent midpoint (at z=100, y-direction). FEM-direct V_e read from bulk-ECS DOFs (membrane DOFs excluded so we don't get the membrane-side trace).
 
 | r [µm] | FEM V_e [µV] | LSA V_e [µV] | ratio FEM/LSA |
 |---|---|---|---|
-|  6.0 | 0.252 | 0.386 | 0.65 |
-|  8.8 | 0.234 | 0.355 | 0.66 |
-| 13.0 | 0.181 | 0.324 | 0.56 |
-| 19.2 | 0.181 | 0.293 | 0.62 |
-| 28.2 | 0.181 | 0.262 | 0.69 |
-| 41.5 | 0.078 | 0.231 | 0.34 |
-| 61.1 | 0.078 | 0.198 | 0.39 |
-| 90.0 | 0.000 | 0.165 | 0.00 |
+|   6.0 | 0.370 | 0.386 | **0.96** |
+|   9.5 | 0.340 | 0.350 | 0.97 |
+|  14.9 | 0.310 | 0.313 | 0.99 |
+|  23.5 | 0.271 | 0.277 | 0.98 |
+|  37.1 | 0.238 | 0.240 | 0.99 |
+|  58.5 | 0.172 | 0.202 | 0.85 |
+|  92.3 | 0.141 | 0.163 | 0.87 |
+| 145.5 | 0.114 | 0.124 | 0.92 |
+| 229.5 | 0.053 | 0.088 | 0.60 |
+| 361.9 | 0.030 | 0.060 | 0.51 |
+| 570.7 | 0.030 | 0.039 | 0.78 |
+| 900.0 | 0.000 | 0.025 | 0.00 |
 
-FEM and LSA agree on order of magnitude and on time dynamics (initial transient + steady plateau within 2 ms). The FEM curve is staircased because the coarse mesh near the cable (h_membrane=2.5 µm) has fewer DOFs than probe positions, so adjacent probes snap to the same DOF. The 0.0 µV at r=90 µm is the wall — pad=100 µm puts the outer Dirichlet boundary at y≈102 µm, so the r=90 probe is being snapped near the grounded wall.
+**FEM-direct V_e tracks LSA(NEURON i_mem) within 1–4% across r=6–37 µm**, with FEM ratios 0.85–0.99 across the entire near-to-mid field (r ≤ 145 µm). Far field (r ≥ 230 µm) drops below LSA because the probe approaches the grounded outer wall (at r=1002 µm). Time dynamics agree exactly: same fast onset (<1 ms), same steady plateau, same monotonic ordering by radius.
 
-**Validation status:** order-of-magnitude correct, shape correct, BUT (a) the wall is too close for the outermost probes, (b) the FEM/LSA ratio of ~0.5 is lower than M3.5's ~0.8 — likely combined effect of the small box (pad=100 µm vs M3.5's 1000 µm), the 30%-larger FEM V_m drive, and the membrane-current splitting between leak and bulk Cl accumulation in this short-cable regime. To make a clean V_e validation on a Y-junction, we need the gmsh boolean-fragment robustness to support larger pads, which is M4-followup work.
+**Validation status: passing.** With M3.5-grade mesh (pad=1000 µm, h=1.5 µm), Y-junction V_e matches LSA at the same accuracy as the M3.5 single-cable result. The earlier small-pad (pad=100 µm) result with ratio 0.34–0.69 was a box-size artifact, not a physics finding — confirmed by this run.
 
 ## Slice-video infrastructure
 

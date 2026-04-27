@@ -157,13 +157,14 @@ def run_fem(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5, probes_um=()):
         I_inj_nA=I_inj_nA,
         inj_position_um=(0.0, 0.0, 0.0),
         inj_radius_um=10.0,
-        # Match the M4 stage 3a Y-junction acceptance test parameters —
-        # gmsh's boolean fragment with non-manifold surfaces is finicky
-        # on larger geometries on this machine.
-        ecs_pad_um=100.0,
-        graded_h_membrane_um=2.5,
-        graded_h_outer_um=40.0,
-        graded_grade_distance_um=60.0,
+        # M3.5-grade mesh: pad=1000 µm, h_membrane=1.5 µm, h_outer=100 µm.
+        # Same settings that gave V_m gap ~5 mV / V_e ratio ~1.0 on a
+        # single straight cable through the branched mesher (case D in
+        # m4_v_m_diagnostic.py).
+        ecs_pad_um=1000.0,
+        graded_h_membrane_um=1.5,
+        graded_h_outer_um=100.0,
+        graded_grade_distance_um=300.0,
         sample_positions_um=v_m_samples,
         probe_positions_um=tuple(probes_um),
         # Use the patched-Dirichlet path (no concentration pin at the
@@ -188,9 +189,10 @@ def main():
 
     # Probes for V_e LSA comparison: log-spaced perpendicular distances from
     # the parent cable midpoint (at z=100, perpendicular = +y direction).
-    # Max radius stays inside the ECS box (pad=100 → outer wall at y≈102).
+    # With pad=1000 µm, probes can range out to ~900 µm before bumping
+    # into the box wall.
     probes_um = tuple(
-        (0.0, float(r), 100.0) for r in np.geomspace(6.0, 90.0, 8)
+        (0.0, float(r), 100.0) for r in np.geomspace(6.0, 900.0, 12)
     )
 
     print("Running NEURON ...")
