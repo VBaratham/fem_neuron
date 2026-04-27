@@ -7,7 +7,7 @@
 # nrnivmodl mod/
 
 # You run:
-python -m fem_neuron.compile_mods mod/
+fem_nrnivmodl mod/
 ```
 
 ```python
@@ -43,9 +43,9 @@ This is a research-quality replacement for V_e accuracy, not a production-speed 
 | M4 stage 4: branched morphology end-to-end | ✅ done | `load_swc()` populates `sec._pt3d` from the SWC chain coords; the shim's `continuerun` routes branched topologies to `run_fem_branched`. Y-junction SWC end-to-end through `from fem_neuron import h` produces correct symmetric V_m. |
 | M4 stage 5: Import3d_* HOC wrappers | ✅ done | `h.Import3d_SWC_read()`, `h.Import3d_GUI(imp, 0)`, and `gui.instantiate(None)` follow the canonical NEURON pattern, building `_Section`s in the shim. Neurolucida3 raises NotImplementedError pointing users to convert to SWC first. |
 | M4.5: performance pass — MPI, warm-start KSP, rtol sweep | ✅ done | MPI-correct refactor (gmsh on rank 0, shared work_dir, MPI-aware DOF locators). Y-junction wall time 1.47× speedup at -n 3 (Apple M2 sweet spot). KSP warm start + rtol=1e-8 verified tight; relaxing to 1e-7 gives V_m drift 70+ mV. |
-| M6: NMODL parser → codegen | ✅ done | `python -m fem_neuron.compile_mods <dir>` parses each `.mod`, runs Sympy visitors, emits `IonicModel` subclass. NEURON 9.0.1 ships `neuron.nmodl` Python AST so no separate build needed. Validated end-to-end on `hh.mod`: generated `HhGenerated` produces V_m AP peaks within 5 mV of NEURON, V_e at probes matches cgx hand-written HH to 0.01–0.18 µV across r=15–150 µm. VERBATIM blocks raise NotImplementedError up front. |
+| M6: NMODL parser → codegen | ✅ done | `fem_nrnivmodl <dir>` parses each `.mod`, runs Sympy visitors, emits `IonicModel` subclass. NEURON 9.0.1 ships `neuron.nmodl` Python AST so no separate build needed. Validated end-to-end on `hh.mod`: generated `HhGenerated` produces V_m AP peaks within 5 mV of NEURON, V_e at probes matches cgx hand-written HH to 0.01–0.18 µV across r=15–150 µm. VERBATIM blocks raise NotImplementedError up front. |
 
-Currently supported NEURON-style API: single `h.Section()`, `pas` / `hh` (built-in) and any `.mod`-defined mechanism via `compile_mods`, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
+Currently supported NEURON-style API: single `h.Section()`, `pas` / `hh` (built-in) and any `.mod`-defined mechanism via `fem_nrnivmodl`, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
 
 Roadmap from here: M5 = validate codegen on Mainen–Sejnowski 1996 channels (now mostly trivial — just `compile_mods` on their `.mod` files); M6.5 = HOC-based models drop-in via real NEURON as the parser; M7 = synapses (ExpSyn, NetStim, NetCon — adds NET_RECEIVE block handling to codegen); M8 = Blue Brain single-cell library validation. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) for full milestone descriptions, the progress log, and what's explicitly *not* planned.
 
@@ -75,7 +75,7 @@ The standalone BBP nmodl repo (`BlueBrain/nmodl`) is now [unmaintained](https://
 
 **One install gotcha:** `neuron.nmodl/__init__.py` defaults `NMODLHOME` to `<NRN_PREFIX>/share/nrn`, but the sympy visitors need `<NMODLHOME>/lib/libpywrapper.dylib`, which actually lives at `<NRN_PREFIX>/lib/libpywrapper.dylib`. `fem_neuron._codegen.nmodl_loader` sets `NMODLHOME=<NRN_PREFIX>` automatically before the first `import neuron.nmodl`, so this is invisible to users.
 
-**Status (post-M6):** `from fem_neuron import h` works for the built-in mechanisms (`hh`, `pas`) plus any `.mod`-defined mechanism after running `python -m fem_neuron.compile_mods`. Validated on `hh.mod` — peak V_m and probe V_e match the hand-written cgx baseline.
+**Status (post-M6):** `from fem_neuron import h` works for the built-in mechanisms (`hh`, `pas`) plus any `.mod`-defined mechanism after running `fem_nrnivmodl`. Validated on `hh.mod` — peak V_m and probe V_e match the hand-written cgx baseline.
 
 **Known M6 limitation: `VERBATIM` blocks won't be supported.** NMODL allows raw C code via `VERBATIM { ... } ENDVERBATIM`, used for cache initializations, calls to external C libraries (e.g. `random123` for stochastic gating), or unit conversions NMODL itself can't express. We can't translate these to Python automatically — they bypass the AST and assume NEURON's runtime ABI. The codegen will detect VERBATIM nodes and raise `NotImplementedError` pointing at the offending file/line; for affected channels you'd hand-port that one mechanism to a Python `IonicModel` subclass. Common cases: standard L5 PC channels (HH, M&S 1996, Hay 2011 in their canonical form) are clean. BBP cell library channels with random123-based stochastic gating are not.
 
@@ -85,9 +85,14 @@ In NEURON, `nrnivmodl` runs a C transpiler/compiler over a directory of `.mod` f
 
 ```bash
 # In a directory containing one or more `.mod` files:
-python -m fem_neuron.compile_mods ./mods/
-# → writes ./mods/_fem_neuron_generated/<suffix>.py for each .mod
+fem_nrnivmodl ./mods/
+# → writes ./mods/_fem_neuron_generated/<suffix>.py for the FEM solver
+# → also runs `nrnivmodl` to produce ./mods/<arch>/libnrnmech.{dylib,so}
+#   for the HOC-side parser (so `insert <suffix>` works in HOC scripts)
 ```
+
+(Equivalent to `python -m fem_neuron.compile_mods ./mods/` — the
+`fem_nrnivmodl` console script is just a friendlier wrapper.)
 
 **Compiled mechs are auto-discovered** — when the shim initializes, it walks the current working directory for `_fem_neuron_generated/` (matching `./_fem_neuron_generated/` and `./*/_fem_neuron_generated/`) and registers every `<suffix>.py` it finds, keyed by NMODL `SUFFIX`. The pattern mirrors NEURON's auto-detection of `./<arch>/.libs/libnrnmech.so` after `nrnivmodl`: compile once in your project dir, then your Python script just works.
 

@@ -36,7 +36,7 @@ from ._codegen import extract_spec, parse_mod, write_python
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="python -m fem_neuron.compile_mods",
+        prog="fem_nrnivmodl",
         description=__doc__.split("\n\n", 1)[0],
     )
     parser.add_argument(

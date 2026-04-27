@@ -19,6 +19,14 @@ dependencies = [
     # "gmsh",
 ]
 
+[project.scripts]
+# `fem_nrnivmodl <dir>` is the moral equivalent of NEURON's `nrnivmodl <dir>`:
+# walks a directory of .mod files, runs both the Python codegen
+# (FEM-side IonicModel emission) and the NEURON-side `nrnivmodl`
+# compile (libnrnmech.{dylib,so}). Same CLI surface as
+# `python -m fem_neuron.compile_mods`, just shorter.
+fem_nrnivmodl = "fem_neuron.compile_mods:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest",
