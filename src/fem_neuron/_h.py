@@ -409,14 +409,76 @@ class _HFacade:
     # --- HOC compatibility no-ops ---
 
     def load_file(self, path: str):
-        """No-op for `stdrun.hoc`. HOC ingest of arbitrary files is M6.5."""
+        """Load a HOC file. `stdrun.hoc` is a no-op (run-control library).
+
+        For any other path we hand off to a NEURON subprocess (see
+        `_validation.hoc_subprocess`), parse the resulting cell graph,
+        and populate `h._sections` / `h._iclamps` so subsequent shim
+        API calls see the imported model.
+
+        This is M6.5 first-cut: geometry + topology + built-in
+        mechanism parameters (`pas`, `hh`) are honored exactly. For
+        codegen-emitted (custom) mechanisms, we register the mech but
+        currently ignore per-section parameter overrides — the
+        IonicModel runs with its `.mod`-file defaults. Per-section
+        parameter heterogeneity is the next M6.5 slice.
+        """
         if "stdrun.hoc" in str(path):
             return
-        raise NotImplementedError(
-            f"h.load_file({path!r}) — HOC interpretation of arbitrary files "
-            f"is M6.5 (in progress). Today only 'stdrun.hoc' is recognized "
-            f"as a no-op."
-        )
+        from fem_neuron._validation.hoc_subprocess import parse_hoc_subprocess
+        parsed = parse_hoc_subprocess(path)
+        self._populate_from_parsed_hoc(parsed)
+
+    def _populate_from_parsed_hoc(self, parsed: dict) -> None:
+        """Build _Section / _IClamp objects from a `parse_hoc_subprocess` dict."""
+        # Globals first so subsequent code (e.g. `continuerun(tstop)`) sees them.
+        g = parsed.get("globals", {})
+        if g.get("dt") is not None:
+            self.dt = float(g["dt"])
+        if g.get("v_init") is not None:
+            self._v_init = float(g["v_init"])
+        # `celsius` and `tstop` aren't fields of our shim today; ignore.
+
+        # Build sections in declaration order. Track name → section so we
+        # can wire up `connect` afterwards.
+        by_name: dict[str, _Section] = {}
+        for sd in parsed["sections"]:
+            sec = self.Section(name=sd["name"])
+            sec.L = float(sd["L"])
+            sec.diam = float(sd["diam"])
+            sec.Ra = float(sd["Ra"])
+            sec.cm = float(sd["cm"])
+            sec.nseg = int(sd["nseg"])
+            for x, y, z, d in sd.get("pt3d", []):
+                sec._pt3d.append((float(x), float(y), float(z), float(d)))
+            for mech_name, params in sd.get("mechanisms", {}).items():
+                sec.insert(mech_name)  # raises if not registered
+                _apply_builtin_mech_params(sec, mech_name, params)
+            by_name[sd["name"]] = sec
+
+        # Wire up parent connections (after all sections exist).
+        for sd in parsed["sections"]:
+            parent_dict = sd.get("parent")
+            if not parent_dict:
+                continue
+            child = by_name[sd["name"]]
+            parent_sec = by_name.get(parent_dict["name"])
+            if parent_sec is None:  # pragma: no cover - should always resolve
+                raise RuntimeError(
+                    f"HOC parser referenced parent section "
+                    f"{parent_dict['name']!r} which wasn't itself parsed."
+                )
+            child.connect(parent_sec, float(parent_dict["x"]))
+
+        # IClamps.
+        for cd in parsed.get("iclamps", []):
+            sec = by_name.get(cd["sec_name"])
+            if sec is None:
+                continue
+            clamp = self.IClamp(sec(float(cd["x"])))
+            clamp.delay = float(cd["delay"])
+            clamp.dur = float(cd["dur"])
+            clamp.amp = float(cd["amp"])
 
     def load_mechanisms(self, path: str | "Path") -> list[str]:
         """Register every `<suffix>.py` in `path` as a usable mechanism.
@@ -877,6 +939,39 @@ class _Import3dGUI:
 
     def instantiate(self, target=None):
         return self._importer._instantiate(target)
+
+
+def _apply_builtin_mech_params(sec: "_Section", mech_name: str, params: dict) -> None:
+    """Apply per-section parameter values for built-in mechanisms.
+
+    HOC scripts set channel densities like ``g_pas = 0.0001`` per
+    section. After parsing, ``params`` is a flat dict of {param_name:
+    value (scalar) | per-segment list}. We only honour scalar values
+    for now; non-uniform densities (per-segment lists) are M&S-scale
+    work and currently silently use the first segment's value.
+
+    For codegen-emitted (custom) mechanisms, parameter overrides are
+    not yet plumbed through to the IonicModel constructor — that's
+    the next M6.5 slice. Today the IonicModel runs with its `.mod`
+    defaults regardless of what HOC sets.
+    """
+    if mech_name == "pas":
+        if "g" in params:
+            sec._pas_g = float(_scalar(params["g"]))
+        if "e" in params:
+            sec._pas_e = float(_scalar(params["e"]))
+    elif mech_name == "hh":
+        for key in ("gnabar", "gkbar", "gl", "el"):
+            if key in params:
+                sec._hh[key] = float(_scalar(params[key]))
+    # Custom mechs: per-section param plumbing is the next slice.
+
+
+def _scalar(v) -> float:
+    """If `v` is a list (per-segment values), return the first; else float(v)."""
+    if isinstance(v, (list, tuple)):
+        return float(v[0]) if v else 0.0
+    return float(v)
 
 
 def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:
