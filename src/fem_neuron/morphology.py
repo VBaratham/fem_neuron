@@ -189,6 +189,14 @@ def load_swc(path: str | Path):
         sec._swc_type = chain[-1].type
         sec._swc_chain_ids = [p.id for p in chain]
 
+        # Populate sec._pt3d from the SWC chain so the branched mesher
+        # (M4 stage 3) gets real 3D coordinates. We use the section's
+        # mean diameter for every point — variable-radius support is
+        # M4 stage 3b. The branch-point's coords are included for
+        # non-root sections (so the cylinder starts AT the branch point).
+        for p in chain:
+            sec._pt3d.append((float(p.x), float(p.y), float(p.z), float(2.0 * mean_r)))
+
         if parent_section is not None:
             sec.connect(parent_section(1.0))
 

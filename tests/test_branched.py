@@ -4,6 +4,7 @@ Acceptance tests for `fem_neuron.mesh.branched` + `branched_compare`:
   - Geometry built correctly (one ICS solid, one ECS, connected).
   - Symmetry: identical children of a Y-junction give identical V_m.
   - Cable behavior: V_m decays from injection toward the branch.
+  - End-to-end via the shim with a load_swc Y-junction morphology.
 """
 
 from __future__ import annotations
@@ -13,6 +14,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+
+def _reset_shim_state(h):
+    h._sections = []
+    h._iclamps = []
+    h._vectors = []
+    h._v_init = None
 
 
 @pytest.mark.slow
@@ -107,4 +115,75 @@ def test_y_junction_iclamp_symmetry():
     }
     assert deflections["inj"] >= deflections["branch"] >= deflections["mid_ch"], (
         f"V_m deflection should decay along cable: {deflections}"
+    )
+
+
+@pytest.mark.slow
+def test_y_junction_swc_end_to_end_through_shim(tmp_path):
+    """Load a Y-junction SWC, drive through the shim, run on graded
+    branched mesh end-to-end. Acceptance: V_m at mirror points of the
+    two daughter branches matches.
+    """
+    pytest.importorskip("dolfinx")
+    pytest.importorskip("CGx")
+    from fem_neuron import h
+    from fem_neuron.morphology import load_swc
+
+    _reset_shim_state(h)
+
+    # Y-junction SWC: one root, two daughter branches at right angles.
+    # All same diameter (M4 stage 3a constraint).
+    rows = [
+        # id type x  y  z   r  parent
+        (1,  1,  0.0,    0.0,    0.0,   2.0,  -1),  # root (soma — single point)
+        (2,  3,  0.0,    0.0,   50.0,   2.0,   1),  # parent dendrite continues +z
+        (3,  3,  0.0,    0.0,  100.0,   2.0,   2),
+        (4,  3,  100.0,  0.0,  100.0,   2.0,   3),  # daughter1 +x
+        (5,  3,  200.0,  0.0,  100.0,   2.0,   4),
+        (6,  3, -100.0,  0.0,  100.0,   2.0,   3),  # daughter2 -x
+        (7,  3, -200.0,  0.0,  100.0,   2.0,   6),
+    ]
+    swc_path = tmp_path / "y.swc"
+    with open(swc_path, "w") as f:
+        f.write("# id type x y z radius parent\n")
+        for row in rows:
+            f.write(" ".join(str(c) for c in row) + "\n")
+
+    secs = load_swc(swc_path)
+    assert len(secs) == 3, f"Expected soma + 2 daughters; got {len(secs)}"
+
+    # Insert passive on every section
+    for s in secs:
+        s.Ra = 100.0
+        s.cm = 1.0
+        s.insert("pas")
+        for seg in s:
+            seg.pas.g = 1e-4   # → R_m = 10000 Ω·cm²
+            seg.pas.e = -70.0
+
+    # Identify daughters (the two children of the soma section)
+    soma = next(s for s in secs if s._parent_section is None)
+    daughters = [s for s in secs if s._parent_section is soma]
+    assert len(daughters) == 2
+
+    clamp = h.IClamp(soma(0.0))
+    clamp.delay = 0.0; clamp.dur = 20.0; clamp.amp = 0.5
+
+    # Sample mid-points of each daughter
+    v1 = h.Vector().record(daughters[0](0.5)._ref_v)
+    v2 = h.Vector().record(daughters[1](0.5)._ref_v)
+    t_vec = h.Vector().record(h._ref_t)
+
+    h.dt = 1.0
+    h.finitialize(-70.0)
+    h.continuerun(20.0)
+
+    arr1 = np.asarray(v1.to_python())
+    arr2 = np.asarray(v2.to_python())
+    # By symmetry of the SWC (mirror daughters at +x and -x of the same parent),
+    # V_m at their midpoints should match closely.
+    diff = float(np.max(np.abs(arr1 - arr2)))
+    assert diff < 1.0, (
+        f"V_m at mirror daughter midpoints differs by up to {diff:.3f} mV "
+        f"(should be << 1 mV for a symmetric Y)"
     )

@@ -454,16 +454,19 @@ class _HFacade:
 
         if len(self._sections) > 1:
             # M4 stage 2: a linear chain of same-diameter sections can be
-            # composed into a single equivalent cable. Branched topology
-            # (multiple children on one section, or differing diameters)
-            # still requires the M4 stage 3 mesher.
+            # composed into a single equivalent cable.
             chain = _try_compose_linear_chain(self._sections)
-            if chain is None:
-                raise NotImplementedError(
-                    "Multi-section topology beyond a same-diameter linear chain "
-                    "is not yet supported (M4 stage 3+ — branched mesher pending)."
-                )
-            return self._continuerun_linear_chain(chain, t_stop)
+            if chain is not None:
+                return self._continuerun_linear_chain(chain, t_stop)
+            # M4 stage 3: branched topology with sections that have pt3d
+            # coordinates. Same-diameter and same-mechanism only for now.
+            if all(len(s._pt3d) >= 2 for s in self._sections):
+                return self._continuerun_branched(t_stop)
+            raise NotImplementedError(
+                "Multi-section topology requires either a linear chain "
+                "(stage 2) or pt3d coordinates on every section (stage 3+). "
+                "Got sections without pt3d points and a non-linear topology."
+            )
 
         sec = self._sections[0]
         if not sec._mechanisms:
@@ -631,6 +634,100 @@ class _HFacade:
                 vec._data = list(result.V_m_xt_V[idx, :] * 1e3)
         self.t = float(t_stop)
 
+    def _continuerun_branched(self, t_stop: float):
+        """Run a branched cell with explicit pt3d coordinates per section.
+
+        Builds a `BranchedScenario` from the shim state and dispatches to
+        `_validation.branched_compare.run_fem_branched`. M4 stage 3
+        constraint: all sections must have the same diameter and the
+        same single mechanism (pas or hh).
+        """
+        import numpy as np
+        from fem_neuron.mesh.branched import SectionPath
+        from fem_neuron._validation.branched_compare import (
+            BranchedScenario, run_fem_branched,
+        )
+
+        # Homogeneity checks (stage 3a limitations)
+        ref = self._sections[0]
+        for s in self._sections[1:]:
+            if not (
+                abs(s.diam - ref.diam) < 1e-9
+                and abs(s.Ra - ref.Ra) < 1e-9
+                and abs(s.cm - ref.cm) < 1e-9
+                and abs(s._pas_g - ref._pas_g) < 1e-9
+                and abs(s._pas_e - ref._pas_e) < 1e-9
+                and s._mechanisms == ref._mechanisms
+            ):
+                raise NotImplementedError(
+                    "M4 stage 3a only supports same-diameter, same-mechanism, "
+                    "same-passive-params sections. Variable-diameter and "
+                    "per-section channel densities will land at stage 3b/3c."
+                )
+        if len(ref._mechanisms) != 1:
+            raise NotImplementedError(
+                "Mixing pas + hh on the same cell or no mechanism at all "
+                "is not yet supported in branched topologies."
+            )
+        mech_name = next(iter(ref._mechanisms))
+        mechanism = "passive" if mech_name == "pas" else "hh"
+
+        # Build SectionPath list from shim sections' pt3d
+        section_paths = []
+        for s in self._sections:
+            pts = np.asarray([(p[0], p[1], p[2]) for p in s._pt3d], dtype=np.float64)
+            section_paths.append(SectionPath(points_um=pts, diameter_um=ref.diam))
+
+        # IClamp position: use the 3D coord of the section's chosen x
+        if len(self._iclamps) > 1:
+            raise NotImplementedError(
+                f"Only one IClamp per simulation is supported; got {len(self._iclamps)}."
+            )
+        clamp = self._iclamps[0] if self._iclamps else None
+        inj_xyz = None
+        if clamp is not None:
+            inj_xyz = _section_x_to_3d(clamp._segment._section, clamp._segment.x)
+
+        # Vector(_ref_v) → 3D positions
+        v_refs = [v._target for v in self._vectors if isinstance(v._target, _RefV)]
+        sample_xyz = []
+        for r in v_refs:
+            sec = next(s for s in self._sections if id(s) == r.section_id)
+            sample_xyz.append(_section_x_to_3d(sec, r.x))
+
+        Rm_ohm_cm2 = 1.0 / ref._pas_g if ref._pas_g > 0 else float("inf")
+        scen = BranchedScenario(
+            sections=section_paths,
+            Ra_ohm_cm=ref.Ra,
+            Rm_ohm_cm2=Rm_ohm_cm2,
+            Cm_uF_cm2=ref.cm,
+            e_leak_mV=ref._pas_e,
+            v_init_mV=self._v_init,
+            t_stop_ms=float(t_stop),
+            dt_ms=self.dt,
+            mechanism=mechanism,
+            I_inj_nA=clamp.amp if clamp else 0.0,
+            inj_position_um=inj_xyz,
+            inj_radius_um=max(2.0, ref.diam),
+            sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
+        )
+        with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
+            result = run_fem_branched(scen, work_dir=Path(tmp))
+
+        t_ms = result.t_s * 1e3
+        for vec in self._vectors:
+            if isinstance(vec._target, _RefT):
+                vec._data = list(t_ms)
+            elif isinstance(vec._target, _RefV):
+                idx = next(
+                    (i for i, r in enumerate(v_refs) if r is vec._target),
+                    None,
+                )
+                if idx is None or idx >= result.V_m_xt_V.shape[0]:
+                    continue
+                vec._data = list(result.V_m_xt_V[idx, :] * 1e3)
+        self.t = float(t_stop)
+
     # --- everything else ---
 
     def __getattr__(self, name: str):
@@ -638,6 +735,30 @@ class _HFacade:
             f"fem_neuron.h.{name} is not yet implemented. "
             f"See PROJECT_PLAN.md for the planned API surface and milestones."
         )
+
+
+def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:
+    """Map a section-local normalized x ∈ [0,1] to a 3D position by
+    interpolating the section's pt3d polyline.
+    """
+    import numpy as np
+    if not sec._pt3d:
+        raise ValueError(f"Section {sec.name!r} has no pt3d points.")
+    pts = np.asarray([(p[0], p[1], p[2]) for p in sec._pt3d], dtype=np.float64)
+    if pts.shape[0] == 1:
+        return tuple(pts[0])
+    deltas = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    arc = np.concatenate([[0.0], np.cumsum(deltas)])
+    L = arc[-1] if arc[-1] > 0 else 1.0
+    target_arc = float(x) * L
+    if target_arc <= 0:
+        return tuple(pts[0])
+    if target_arc >= L:
+        return tuple(pts[-1])
+    j = int(np.searchsorted(arc, target_arc))
+    a = (target_arc - arc[j - 1]) / (arc[j] - arc[j - 1])
+    p = (1 - a) * pts[j - 1] + a * pts[j]
+    return tuple(p)
 
 
 # =============================================================================
