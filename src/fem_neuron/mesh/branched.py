@@ -96,7 +96,17 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
     box_max = cell_max + pad + max_diam / 2
     grade_d = spec.grade_distance_um if spec.grade_distance_um is not None else pad
 
-    gmsh.initialize()
+    # gmsh state can get into a wedged state across multiple calls in
+    # the same process. Use isInitialized + clear to robustly reset
+    # without finalizing/reinitializing (which itself fails after a
+    # prior failed mesh).
+    try:
+        already = bool(gmsh.isInitialized())
+    except Exception:
+        already = False
+    if not already:
+        gmsh.initialize()
+    gmsh.clear()
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
@@ -215,7 +225,6 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
         )
         return mesh_path
     finally:
-        try:
-            gmsh.finalize()
-        except Exception:
-            pass
+        # Don't gmsh.finalize(); gmsh.clear() at the next call resets
+        # state without the re-init flakiness we saw before.
+        pass

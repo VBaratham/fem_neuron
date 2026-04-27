@@ -158,7 +158,8 @@ class SimResult:
 # =============================================================================
 
 
-def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
+def run_fem(scenario: CylinderScenario, work_dir: Path,
+            slice_spec: dict | None = None) -> SimResult:
     """Run the FEM (cgx KNP-EMI) simulation, recording V_m at sample x positions."""
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -347,8 +348,22 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
             problem, probe_xyz_um
         )
 
+    slice_extractor = None
+    if slice_spec is not None:
+        from fem_neuron._validation.slice_movie import SliceExtractor
+        slice_extractor = SliceExtractor(
+            problem,
+            plane=slice_spec["plane"],
+            bbox_um=slice_spec["bbox_um"],
+            grid_um=slice_spec.get("grid_um", 2.0),
+            slice_thickness_um=slice_spec.get("slice_thickness_um", 5.0),
+        )
+
     # Custom solver loop with per-step recording
-    recorder = _PhiMRecorder(problem, sample_dofs, n_steps, probe_dofs=probe_dofs)
+    recorder = _PhiMRecorder(
+        problem, sample_dofs, n_steps,
+        probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+    )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder
     )
@@ -366,6 +381,9 @@ def run_fem(scenario: CylinderScenario, work_dir: Path) -> SimResult:
         extra["V_e_probe_xt_V"] = recorder.V_e_probe_xt_V.copy()
         extra["probe_positions_um_requested"] = np.asarray(scenario.probe_positions_um)
         extra["probe_positions_um_actual"] = probe_xyz_actual_um  # snapped-to-DOF locations
+    if slice_extractor is not None:
+        extra["slice_snapshots"] = recorder.slice_snapshots
+        extra["slice_extractor"] = slice_extractor
     return SimResult(
         label="FEM",
         t_s=recorder.t_s.copy(),
@@ -482,10 +500,13 @@ class _PhiMRecorder:
     """
 
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int,
-                 probe_dofs: np.ndarray | None = None):
+                 probe_dofs: np.ndarray | None = None,
+                 slice_extractor=None):
         self.problem = problem
         self.sample_dofs = sample_dofs
         self.probe_dofs = probe_dofs if probe_dofs is not None else np.zeros(0, dtype=np.int32)
+        self.slice_extractor = slice_extractor
+        self.slice_snapshots: list = [] if slice_extractor is not None else []
         self.n_steps = n_steps
         n_x = len(sample_dofs)
         n_p = len(self.probe_dofs)
@@ -541,6 +562,8 @@ class _PhiMRecorder:
         for k in range(self.n_ions):
             integrated = float(dolfinx.fem.assemble_scalar(self._c_avg_forms[k]))
             self.c_i_avg[k, self._step_idx] = integrated / v_ics if v_ics > 0 else 0.0
+        if self.slice_extractor is not None:
+            self.slice_snapshots.append(self.slice_extractor.eval_snapshot(t_s))
         self._step_idx += 1
 
     def __call__(self, step_i: int, t_s: float):
@@ -656,7 +679,12 @@ class _RecordingSolverKNPEMI:
                 wall_dt = time.time() - wall_t0
                 rate = i / wall_dt if wall_dt > 0 else 0.0
                 eta = (n_steps - i) / rate if rate > 0 else float("inf")
-                v_m_first_mV = self.recorder.v_m_xt_V[0, self.recorder._step_idx - 1] * 1e3
+                if self.recorder.v_m_xt_V.shape[0] > 0:
+                    v_m_str = (
+                        f"V_m[0]={self.recorder.v_m_xt_V[0, self.recorder._step_idx - 1]*1e3:+7.3f} mV"
+                    )
+                else:
+                    v_m_str = "V_m=(no sample DOFs)"
                 print(
                     f"[FEM] step {i:>5d}/{n_steps}  "
                     f"({100*i/n_steps:5.1f}%)  "
@@ -664,7 +692,7 @@ class _RecordingSolverKNPEMI:
                     f"wall={wall_dt:6.1f}s  "
                     f"rate={rate:5.2f} step/s  "
                     f"ETA={eta:6.0f}s  "
-                    f"V_m[0]={v_m_first_mV:+7.3f} mV",
+                    f"{v_m_str}",
                     flush=True,
                 )
 

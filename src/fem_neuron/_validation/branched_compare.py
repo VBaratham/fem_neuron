@@ -49,11 +49,24 @@ class BranchedScenario:
     # near a membrane facet — we snap to the nearest membrane DOF).
     sample_positions_um: tuple[tuple[float, float, float], ...] = ()
 
+    # V_e probes in the bulk ECS (3D positions in µm). Snapped to the
+    # nearest ECS-only DOF (excluding membrane DOFs, whose phi_e is the
+    # membrane-side trace and is not bulk ECS).
+    probe_positions_um: tuple[tuple[float, float, float], ...] = ()
+
     # Mesh sizing (graded gmsh)
     ecs_pad_um: float = 200.0
     graded_h_membrane_um: float = 1.5
     graded_h_outer_um: float = 80.0
     graded_grade_distance_um: float | None = None
+
+    # Outer-wall BC mode. "dirichlet" = full Dirichlet on phi_e and (by
+    # default) ion concentrations at the wall — concentrations pin is the
+    # cgx default that we found buggy in M1, so we default to the
+    # patched-off path here. "pin_ecs" = pure Neumann at the wall plus a
+    # single-point gauge on phi_e.
+    outer_wall_bc: str = "dirichlet"
+    dirichlet_concentrations_at_wall: bool = False
 
     direct_solver: bool = False
 
@@ -113,7 +126,8 @@ def _locate_membrane_dofs_at_3d_points(
     return chosen_dofs, snapped_um
 
 
-def run_fem_branched(scenario: BranchedScenario, work_dir: Path) -> BranchedSimResult:
+def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
+                     slice_spec: dict | None = None) -> BranchedSimResult:
     """Run a branched-cell KNP-EMI FEM simulation. Returns V_m at the
     requested 3D sample positions over time.
     """
@@ -131,7 +145,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path) -> BranchedSimR
     from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
 
     from fem_neuron._validation.cylinder_compare import (
-        _PhiMRecorder, _RecordingSolverKNPEMI,
+        _PhiMRecorder, _RecordingSolverKNPEMI, _locate_ecs_dofs_at_probes,
     )
 
     # Build the mesh
@@ -148,13 +162,29 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path) -> BranchedSimR
     dt_s = scenario.dt_ms * 1e-3
     n_steps = int(round(scenario.t_stop_ms / scenario.dt_ms))
 
+    if scenario.outer_wall_bc == "dirichlet":
+        bc_kwargs = {
+            "dirichlet_bcs": True,
+            "dirichlet_concentrations_at_wall": scenario.dirichlet_concentrations_at_wall,
+        }
+    elif scenario.outer_wall_bc == "pin_ecs":
+        bc_kwargs = {
+            "dirichlet_bcs": False,
+            "pin_ecs_potential": True,
+        }
+    else:
+        raise ValueError(
+            f"Unknown outer_wall_bc={scenario.outer_wall_bc!r}; "
+            "expected 'dirichlet' or 'pin_ecs'."
+        )
+
     cfg = {
         "problem_type": "KNP-EMI",
         "dt": dt_s,
         "time_steps": n_steps,
         "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
         "C_M": scenario.C_M_F_per_m2,
-        "dirichlet_bcs": True,
+        **bc_kwargs,
         "input_dir": "",
         "output_dir": str(work_dir / "out") + "/",
         "mesh_file": str(mesh_path),
@@ -246,19 +276,50 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path) -> BranchedSimR
         sample_dofs = np.zeros(0, dtype=np.int32)
         snapped_um = np.zeros((0, 3), dtype=np.float64)
 
-    recorder = _PhiMRecorder(problem, sample_dofs, n_steps)
+    # Optional V_e probe DOFs in the bulk ECS (excluding membrane DOFs).
+    probe_dofs: np.ndarray | None = None
+    probe_xyz_actual_um: np.ndarray | None = None
+    if scenario.probe_positions_um:
+        probe_xyz_um = np.asarray(scenario.probe_positions_um, dtype=np.float64)
+        probe_dofs, probe_xyz_actual_um = _locate_ecs_dofs_at_probes(
+            problem, probe_xyz_um,
+        )
+
+    slice_extractor = None
+    if slice_spec is not None:
+        from fem_neuron._validation.slice_movie import SliceExtractor
+        slice_extractor = SliceExtractor(
+            problem,
+            plane=slice_spec["plane"],
+            bbox_um=slice_spec["bbox_um"],
+            grid_um=slice_spec.get("grid_um", 2.0),
+            slice_thickness_um=slice_spec.get("slice_thickness_um", 5.0),
+        )
+
+    recorder = _PhiMRecorder(
+        problem, sample_dofs, n_steps,
+        probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+    )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder,
     )
     solver.solve()
 
+    extra = {
+        "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
+        "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+    }
+    if slice_extractor is not None:
+        extra["slice_snapshots"] = recorder.slice_snapshots
+        extra["slice_extractor"] = slice_extractor
+    if scenario.probe_positions_um:
+        extra["V_e_probe_xt_V"] = recorder.V_e_probe_xt_V.copy()
+        extra["probe_positions_um_requested"] = np.asarray(scenario.probe_positions_um)
+        extra["probe_positions_um_actual"] = probe_xyz_actual_um
     return BranchedSimResult(
         label="FEM_branched",
         t_s=recorder.t_s.copy(),
         sample_positions_um=snapped_um,
         V_m_xt_V=recorder.v_m_xt_V.copy(),
-        extra={
-            "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
-            "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
-        },
+        extra=extra,
     )
