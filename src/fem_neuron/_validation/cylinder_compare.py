@@ -652,13 +652,34 @@ class _RecordingSolverKNPEMI:
                         model.update_t_mod()
                         model.update_gating_variables()
 
-            s.assemble()
+            t_assemble_0 = time.time()
+            # Reassembly skip for passive scenarios: the LHS matrix's
+            # cell-level integrals don't change (no gating, no
+            # concentration coupling that affects the bilinear form).
+            # The RHS vector still depends on phi_m_prev so must be
+            # rebuilt each step.
+            skip_lhs = bool(getattr(self.recorder.problem, "_reuse_lhs_matrix", False))
+            if skip_lhs and i > 1:
+                # Zero only the RHS vector and re-assemble it.
+                with s.b.localForm() as loc: loc.set(0.0)
+                import multiphenicsx.fem.petsc as _mpx
+                _mpx.assemble_vector_block(
+                    s.b, self.recorder.problem.L,
+                    self.recorder.problem.a,
+                    bcs=self.recorder.problem.bcs,
+                    restriction=self.recorder.problem.restriction,
+                )
+            else:
+                s.assemble()
 
             if i == 1 and not p.dirichlet_bcs and not p.pin_ecs_potential:
                 s.create_and_set_nullspace()
+            t_solve_0 = time.time()
 
             s.ksp.solve(s.b, s.x)
             s.x.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)
+            n_iters = s.ksp.getIterationNumber()
+            t_post_0 = time.time()
 
             with mpx_petsc.BlockVecSubVectorWrapper(s.x, dofmaps, p.restriction) as wrap:
                 for w_loc, fn in zip(wrap, functions):
@@ -672,8 +693,23 @@ class _RecordingSolverKNPEMI:
                  p.phi_m_prev.x.petsc_vec.localForm() as phi_m_loc:
                 phi_m_loc[:] = phi_i_loc - phi_e_loc
             p.phi_m_prev.x.scatter_forward()
+            t_record_0 = time.time()
 
             self.recorder(step_i=i, t_s=float(t.value))
+            t_step_end = time.time()
+            # Accumulate timing across all steps so the per-step report
+            # in this driver can show the breakdown.
+            if not hasattr(self, "_phase_times"):
+                self._phase_times = {
+                    "assemble": 0.0, "solve": 0.0, "post": 0.0, "record": 0.0,
+                    "ksp_iters_total": 0, "n_steps": 0,
+                }
+            self._phase_times["assemble"] += t_solve_0 - t_assemble_0
+            self._phase_times["solve"] += t_post_0 - t_solve_0
+            self._phase_times["post"] += t_record_0 - t_post_0
+            self._phase_times["record"] += t_step_end - t_record_0
+            self._phase_times["ksp_iters_total"] += n_iters
+            self._phase_times["n_steps"] += 1
 
             if i == 1 or i % progress_stride == 0 or i == n_steps:
                 wall_dt = time.time() - wall_t0
@@ -693,6 +729,27 @@ class _RecordingSolverKNPEMI:
                     f"rate={rate:5.2f} step/s  "
                     f"ETA={eta:6.0f}s  "
                     f"{v_m_str}",
+                    flush=True,
+                )
+
+        # End-of-solve phase breakdown.
+        if hasattr(self, "_phase_times"):
+            pt = self._phase_times
+            n = pt["n_steps"]
+            total = pt["assemble"] + pt["solve"] + pt["post"] + pt["record"]
+            if n > 0 and total > 0:
+                print(
+                    f"[FEM] phase breakdown over {n} steps "
+                    f"(per-step avg / total / fraction):\n"
+                    f"  assemble: {pt['assemble']/n:6.3f}s  "
+                    f"{pt['assemble']:7.2f}s  ({100*pt['assemble']/total:4.1f}%)\n"
+                    f"  ksp_solve:{pt['solve']/n:6.3f}s  "
+                    f"{pt['solve']:7.2f}s  ({100*pt['solve']/total:4.1f}%)\n"
+                    f"  post-fcn: {pt['post']/n:6.3f}s  "
+                    f"{pt['post']:7.2f}s  ({100*pt['post']/total:4.1f}%)\n"
+                    f"  recorder: {pt['record']/n:6.3f}s  "
+                    f"{pt['record']:7.2f}s  ({100*pt['record']/total:4.1f}%)\n"
+                    f"  ksp avg iters: {pt['ksp_iters_total']/n:.1f}",
                     flush=True,
                 )
 

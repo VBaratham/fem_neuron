@@ -61,6 +61,12 @@ class BranchedScenario:
     graded_grade_distance_um: float | None = None
     optimize_netgen: bool = False
 
+    # Perf: if True, assemble the LHS block matrix at step 1 only and
+    # reuse it for every subsequent step. Valid for passive-leak
+    # scenarios with no gating and approximately constant
+    # concentrations. The RHS vector is still re-assembled each step.
+    reuse_lhs_matrix: bool = False
+
     # Outer-wall BC mode. "dirichlet" = full Dirichlet on phi_e and (by
     # default) ion concentrations at the wall — concentrations pin is the
     # cgx default that we found buggy in M1, so we default to the
@@ -221,6 +227,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     cfg_path.write_text(yaml.safe_dump(cfg))
 
     problem = ProblemKNPEMI(config_file=str(cfg_path))
+    problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
     if scenario.mechanism == "passive":
         problem.g_Na_leak.value = 0.0
         problem.g_K_leak.value = 0.0
