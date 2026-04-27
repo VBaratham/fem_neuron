@@ -610,27 +610,37 @@ class _HFacade:
                 "Currently supported: 'pas' (M2), 'hh' (M3), and any NMODL "
                 "mechanism compiled via `python -m fem_neuron.compile_mods`."
             )
-        if len(sec._mechanisms) > 1:
-            raise NotImplementedError(
-                "Multiple mechanisms on the same section is M6.5 work — "
-                "needed for HOC ingest of cells like Mainen-Sejnowski 1996. "
-                f"Got: {sorted(sec._mechanisms)}."
-            )
-        (mech_name,) = sec._mechanisms
+        # Single-mechanism case: route through legacy `mechanism` strings
+        # ("passive" / "hh" / "custom" with custom_mechanism_class) so the
+        # existing M2/M3/M6 paths stay unchanged. Multi-mechanism case
+        # routes through "custom" with a list of (class, kwargs).
         custom_mech_class: type | None = None
-        if mech_name == "pas":
-            mechanism = "passive"
-        elif mech_name == "hh":
-            mechanism = "hh"
+        custom_mech_classes: list[tuple[type, dict]] = []
+        if len(sec._mechanisms) == 1:
+            (mech_name,) = sec._mechanisms
+            if mech_name == "pas":
+                mechanism = "passive"
+            elif mech_name == "hh":
+                mechanism = "hh"
+            else:
+                mechanism = "custom"
+                custom_mech_class = self._mech_registry.get(mech_name)
+                if custom_mech_class is None:  # pragma: no cover
+                    raise RuntimeError(
+                        f"sec.insert({mech_name!r}) succeeded but the registry "
+                        f"no longer has the class — this should not happen."
+                    )
         else:
-            # Codegen-emitted mechanism from `compile_mods`.
+            # Multi-mechanism per section. Build a list of (class, kwargs)
+            # tuples for cgx to instantiate. Each mech contributes its
+            # share of the per-ion membrane current. Built-in `pas`
+            # routes to cgx's `PassiveLeak` (Cl carrier); built-in `hh`
+            # to cgx's `HodgkinHuxley`; everything else to its
+            # codegen-emitted IonicModel.
             mechanism = "custom"
-            custom_mech_class = self._mech_registry.get(mech_name)
-            if custom_mech_class is None:  # pragma: no cover - insert() rejects unknowns
-                raise RuntimeError(
-                    f"sec.insert({mech_name!r}) succeeded but the registry "
-                    f"no longer has the class — this should not happen."
-                )
+            custom_mech_classes = _build_multi_mech_class_list(
+                sec, self._mech_registry,
+            )
 
         # IClamp aggregation
         if len(self._iclamps) > 1:
@@ -686,6 +696,7 @@ class _HFacade:
             direct_solver=False,
             mechanism=mechanism,
             custom_mechanism_class=custom_mech_class,
+            custom_mechanism_classes=tuple(custom_mech_classes),
             n_axial_override=n_axial_override,
         )
         scenario = CylinderScenario(**scenario_kwargs)
@@ -972,6 +983,41 @@ def _scalar(v) -> float:
     if isinstance(v, (list, tuple)):
         return float(v[0]) if v else 0.0
     return float(v)
+
+
+def _build_multi_mech_class_list(sec: "_Section", registry) -> list[tuple[type, dict]]:
+    """Build the (IonicModel-class, kwargs) list for cgx multi-mech dispatch.
+
+    Built-ins (`pas`, `hh`) route to their hand-written cgx classes
+    with the per-section parameters captured by `_apply_builtin_mech_params`;
+    everything else is a codegen-emitted class from the registry, run
+    with its `.mod`-file defaults (per-section param plumbing for
+    custom mechs is the next M6.5 slice).
+    """
+    out: list[tuple[type, dict]] = []
+    for mech_name in sorted(sec._mechanisms):
+        if mech_name == "pas":
+            from fem_neuron.mechanisms.passive import PassiveLeak
+            out.append((PassiveLeak, {
+                "g_leak": float(sec._pas_g) * 1e4,   # S/cm² → S/m²
+                "e_leak": float(sec._pas_e) * 1e-3,  # mV → V
+                "ion_name": "Cl",
+            }))
+        elif mech_name == "hh":
+            from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+            out.append((HodgkinHuxley, {
+                "use_Rush_Larsen": True,
+                "time_steps_ODE": 25,
+            }))
+        else:
+            cls = registry.get(mech_name)
+            if cls is None:  # pragma: no cover - insert() rejects unknowns
+                raise RuntimeError(
+                    f"sec.insert({mech_name!r}) succeeded but the registry "
+                    f"no longer has the class — this should not happen."
+                )
+            out.append((cls, {"time_steps_ODE": 25}))
+    return out
 
 
 def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:

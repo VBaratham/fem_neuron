@@ -83,10 +83,15 @@ class CylinderScenario:
     # hh; M6 onwards adds hh_generated/custom.
     mechanism: str = "passive"
 
-    # When `mechanism == "custom"`, the IonicModel subclass to instantiate.
-    # Used by the shim to pass codegen-emitted classes (e.g. M5/M&S
-    # channels) through `run_fem` without hard-coding their names.
+    # When `mechanism == "custom"`, the IonicModel subclass(es) to
+    # instantiate. Used by the shim to pass codegen-emitted classes
+    # (e.g. M5/M&S channels) through `run_fem` without hard-coding
+    # their names. `custom_mechanism_class` is the legacy single-class
+    # form; `custom_mechanism_classes` is a list of (cls, kwargs)
+    # tuples for the multi-mechanism-per-section case (M6.5+ HOC
+    # ingest with `pas + hh + na + …` patterns). Set at most one.
     custom_mechanism_class: type | None = None
+    custom_mechanism_classes: tuple[tuple[type, dict], ...] = ()
 
     # Extracellular V_e probe positions (µm), in the simulation frame:
     # the cylinder is centered at (0, 0, 0) with axis along z, spanning
@@ -365,13 +370,23 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         hh = HhGenerated(problem, time_steps_ODE=25)
         models = [hh]
     elif scenario.mechanism == "custom":
-        if scenario.custom_mechanism_class is None:
+        if scenario.custom_mechanism_classes:
+            # Multi-mechanism: instantiate each (class, kwargs) pair.
+            # cgx already handles a list of IonicModel instances on the
+            # same problem — they sum their per-ion contributions to
+            # I_ch in `setup_variational_form`.
+            models = [
+                cls(problem, **kwargs)
+                for cls, kwargs in scenario.custom_mechanism_classes
+            ]
+        elif scenario.custom_mechanism_class is not None:
+            # Legacy single-class form (M6 hh_generated path).
+            models = [scenario.custom_mechanism_class(problem, time_steps_ODE=25)]
+        else:
             raise ValueError(
-                "scenario.mechanism == 'custom' requires "
-                "scenario.custom_mechanism_class to be set."
+                "scenario.mechanism == 'custom' requires either "
+                "`custom_mechanism_class` or `custom_mechanism_classes` to be set."
             )
-        mech = scenario.custom_mechanism_class(problem, time_steps_ODE=25)
-        models = [mech]
     else:
         raise AssertionError(scenario.mechanism)
     problem.init_ionic_models(models)
