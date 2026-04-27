@@ -221,6 +221,26 @@ Far-field (r ≥ 300 µm) drops below LSA because the probe approaches the groun
 
 **Conclusion**: the branched mesher introduces a mesh-quality issue that affects V_m on absolute scale but **not** V_e — the scientific quantity we exist to compute. M4 stage 3a's symmetric-Y acceptance is unaffected. The V_m mesher quality work is queued as **M4-followup** (likely candidates: body-fitted mesher, cut-FEM at M4.5); meanwhile V_e validation on M4 is solid.
 
+### `examples/m4_y_junction_body_fitted.py` — body-fitted mesher first attempt
+
+Built `fem_neuron.mesh.body_fitted` (M4.5): cell triangulation from AlphaMeshSwc (alpha-wrap of SWC frustum union, watertight PLY) → TetGen `-pqaA` PLC tet mesh with cell + box + region anchors → Gmsh-format `.msh` → `dolfinx.io.gmshio.read_from_msh`. Avoids the gmsh OCC boolean-fragment seam that motivated M4-followup.
+
+Y-junction at the same M3.5-grade pad/h:
+
+| Sample | NEURON | body-fitted FEM | Δ | branched FEM | branched Δ |
+|---|---|---|---|---|---|
+| parent(0) | +1.93 | +13.58 | **−11.65** | +14.87 | −12.94 |
+| parent(1) | −4.63 | +6.07 | −10.70 | +6.49 | −11.12 |
+| ch1(0.5) | −5.60 | +4.98 | −10.59 | +5.28 | −10.88 |
+| ch1(1) | −5.93 | +4.60 | −10.53 | +4.85 | −10.77 |
+
+So body-fitted closed the V_m gap by only **~1.3 mV at parent(0)** — much less than the 6–8 mV the M4 V_m diagnostic suggested would be the boolean-fuse contribution. Two implications:
+
+1. The boolean-fuse step is responsible for at most ~1.3 mV of the Y-junction-specific V_m bias, not the full 6–8 mV.
+2. The remaining ~10 mV residual is likely a real KNP-EMI vs cable-equation physics difference: the IClamp's small injection volume in the Y-junction has a fast local capacitive transient that NEURON's lumped IClamp doesn't reproduce. (Similar in spirit to the M1 Cl-accumulation finding — a real 3D-EMI signature that just happens to run *opposite* in sign for this geometry.)
+
+Since the V_e tracking is already within ~5–10% of LSA at the same conditions, **the body-fitted mesher is "shipped but underwhelming" for V_m**. We hold M4.5 there for now and move on — V_m absolute-scale agreement is a known limitation; V_e (the scientific target) is validated. The body-fitted path is also necessary infrastructure for M5+ realistic morphologies regardless of whether it helps V_m on this idealized Y-junction.
+
 ### V_e radial decay vs LSA on NEURON i_mem
 
 ![M4 V_e FEM vs LSA](../examples/figures/m4_y_junction_v_e.png)

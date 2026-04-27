@@ -190,12 +190,20 @@ def cylinder_body_fitted_to_xdmf(spec: BodyFittedMeshSpec, out_stem: Path) -> Pa
                 f"--- stderr ---\n{res.stderr}"
             )
 
-        # 5. Read TetGen output back into dolfinx.
+        # 5. Convert TetGen output → gmsh .msh → dolfinx (via gmshio).
+        # Going through gmshio is the only path I've found that keeps
+        # the cell ordering consistent between mesh and meshtags;
+        # building a dolfinx mesh + meshtags by hand renumbers cells
+        # and the tags get scrambled.
         tg_stem = poly_path.parent / (poly_path.stem + ".1")
-        mesh, ct, ft = _tetgen_to_dolfinx(
-            tg_stem,
-            box_lo=box_lo, box_hi=box_hi,
+        msh_path = work / "scene.msh"
+        _tetgen_to_gmsh_msh(
+            tg_stem, msh_path,
+            box_lo_um=box_lo, box_hi_um=box_hi,
             tag_membrane=TAG_MEMBRANE, tag_outer=TAG_OUTER,
+        )
+        mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
+            str(msh_path), MPI.COMM_WORLD, gdim=3,
         )
 
         # 6. Write XDMF the way cgx expects.
@@ -314,7 +322,109 @@ def _write_tetgen_poly(
     path.write_text("\n".join(lines) + "\n")
 
 
-def _tetgen_to_dolfinx(
+def _tetgen_to_gmsh_msh(
+    stem: Path, msh_path: Path, *,
+    box_lo_um: np.ndarray, box_hi_um: np.ndarray,
+    tag_membrane: int, tag_outer: int,
+):
+    """Convert TetGen .node/.ele/.face → Gmsh-format .msh (v2.2 ASCII).
+
+    Cell physical tags = TetGen region attributes (so TAG_ICS / TAG_ECS
+    propagate cleanly). Facet physical tags are assigned by location:
+    membrane = facet between an ICS-region tet and an ECS-region tet,
+    outer = facet on the box bounding plane. Other faces are dropped.
+    """
+    nodes_path = stem.parent / f"{stem.name}.node"
+    eles_path = stem.parent / f"{stem.name}.ele"
+
+    coords, _node_attrs = _read_tetgen_nodes(nodes_path)
+    cells, region_tags = _read_tetgen_eles(eles_path)
+    n_v = coords.shape[0]
+    n_c = cells.shape[0]
+
+    # Identify outer/membrane facets by location + region adjacency.
+    # Build a dict (sorted v-triple) → list of (cell_idx, region_tag)
+    # to detect ICS↔ECS facets.
+    face_to_cells: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
+    for ci in range(n_c):
+        v = cells[ci]
+        # 4 faces per tet — combinations of 3 of 4 vertices
+        for f in (
+            (v[0], v[1], v[2]),
+            (v[0], v[1], v[3]),
+            (v[0], v[2], v[3]),
+            (v[1], v[2], v[3]),
+        ):
+            key = tuple(sorted(f))
+            face_to_cells.setdefault(key, []).append(
+                (ci, int(region_tags[ci]))
+            )
+
+    membrane_faces: list[tuple[int, int, int]] = []
+    outer_faces: list[tuple[int, int, int]] = []
+    tol_um = 1e-3
+    for key, owners in face_to_cells.items():
+        if len(owners) == 1:
+            # Boundary face: check if it's on a box plane.
+            v = np.array(key)
+            v_xyz = coords[v]
+            on_box = False
+            for axis in range(3):
+                if np.all(np.isclose(v_xyz[:, axis], box_lo_um[axis], atol=tol_um)):
+                    on_box = True; break
+                if np.all(np.isclose(v_xyz[:, axis], box_hi_um[axis], atol=tol_um)):
+                    on_box = True; break
+            if on_box:
+                outer_faces.append(key)
+        elif len(owners) == 2:
+            r0, r1 = owners[0][1], owners[1][1]
+            if (r0 == TAG_ICS and r1 == TAG_ECS) or (r0 == TAG_ECS and r1 == TAG_ICS):
+                membrane_faces.append(key)
+
+    print(
+        f"[body_fitted] msh export: {n_v} verts, {n_c} tets; "
+        f"{len(membrane_faces)} membrane, {len(outer_faces)} outer facets"
+    )
+
+    # Write Gmsh 2.2 ASCII .msh.
+    with open(msh_path, "w") as f:
+        f.write("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n")
+        f.write("$PhysicalNames\n")
+        f.write("4\n")
+        f.write(f'3 {TAG_ICS} "ICS"\n')
+        f.write(f'3 {TAG_ECS} "ECS"\n')
+        f.write(f'2 {tag_outer} "outer"\n')
+        f.write(f'2 {tag_membrane} "membrane"\n')
+        f.write("$EndPhysicalNames\n")
+        f.write("$Nodes\n")
+        f.write(f"{n_v}\n")
+        for i, c in enumerate(coords):
+            f.write(f"{i+1} {c[0]:.9g} {c[1]:.9g} {c[2]:.9g}\n")
+        f.write("$EndNodes\n")
+        f.write("$Elements\n")
+        n_facets = len(membrane_faces) + len(outer_faces)
+        f.write(f"{n_facets + n_c}\n")
+        eid = 1
+        # Type 2 = 3-node triangle. Type 4 = 4-node tetrahedron.
+        # Format: id type n_tags physical elementary [node1 ...]
+        for tri in outer_faces:
+            f.write(f"{eid} 2 2 {tag_outer} {tag_outer} "
+                    f"{tri[0]+1} {tri[1]+1} {tri[2]+1}\n")
+            eid += 1
+        for tri in membrane_faces:
+            f.write(f"{eid} 2 2 {tag_membrane} {tag_membrane} "
+                    f"{tri[0]+1} {tri[1]+1} {tri[2]+1}\n")
+            eid += 1
+        for ci in range(n_c):
+            phys = int(region_tags[ci])
+            v = cells[ci]
+            f.write(f"{eid} 4 2 {phys} {phys} "
+                    f"{v[0]+1} {v[1]+1} {v[2]+1} {v[3]+1}\n")
+            eid += 1
+        f.write("$EndElements\n")
+
+
+def _tetgen_to_dolfinx_legacy(
     stem: Path, *,
     box_lo: np.ndarray, box_hi: np.ndarray,
     tag_membrane: int, tag_outer: int,
@@ -336,20 +446,17 @@ def _tetgen_to_dolfinx(
     cells, region_tags = _read_tetgen_eles(eles_path)
     face_verts, face_markers = _read_tetgen_faces(faces_path)
 
-    # dolfinx Mesh expects coords in METERS (cgx scales geometry by
-    # mesh_conversion_factor=1e-6 internally). Convert µm → m.
-    coords_m = coords * 1e-6
-
-    # Build the dolfinx Mesh.
-    import basix
+    # IMPORTANT: cgx applies `mesh_conversion_factor=1e-6` to convert
+    # the dolfinx mesh's coords (in µm, written by gmsh) to meters.
+    # The branched mesher relies on this — gmsh outputs µm coords and
+    # cgx scales them on load. We must do the same here: keep TetGen's
+    # µm coords, do NOT pre-scale to meters.
     import basix.ufl
-    cell_t = dolfinx.mesh.CellType.tetrahedron
     elem = basix.ufl.element(
         "Lagrange", basix.CellType.tetrahedron, 1, shape=(3,),
     )
-    # gmshio's helper does this for us; we replicate.
     domain = dolfinx.mesh.create_mesh(
-        MPI.COMM_WORLD, cells.astype(np.int64), coords_m,
+        MPI.COMM_WORLD, cells.astype(np.int64), coords,
         e=elem,
     )
 
@@ -376,10 +483,12 @@ def _tetgen_to_dolfinx(
     # cell -> region_tag lookup (in dolfinx cell index order)
     cell_region = ct.values   # already in dolfinx order, shape (n_cells,)
 
-    coords = domain.geometry.x   # in METERS already
-    box_lo_m = box_lo * 1e-6
-    box_hi_m = box_hi * 1e-6
-    tol_m = 1e-9   # 1 nm
+    # Coords are in µm (cgx applies its own mesh_conversion_factor=1e-6
+    # to convert to meters internally). Stay in µm for the facet test.
+    coords = domain.geometry.x
+    box_lo_um = box_lo
+    box_hi_um = box_hi
+    tol_um = 1e-3   # 1 nm in µm
 
     facet_indices = []
     facet_values = []
@@ -387,14 +496,12 @@ def _tetgen_to_dolfinx(
         cells_ = f_to_c.links(fi)
         verts = f_to_v.links(fi)
         v_coords = coords[verts]
-        # Facet is on the outer wall iff all of its vertices lie on a
-        # single box plane (i.e. share the same coord on one axis).
         on_box = False
         for axis in range(3):
-            if np.all(np.isclose(v_coords[:, axis], box_lo_m[axis], atol=tol_m)):
+            if np.all(np.isclose(v_coords[:, axis], box_lo_um[axis], atol=tol_um)):
                 on_box = True
                 break
-            if np.all(np.isclose(v_coords[:, axis], box_hi_m[axis], atol=tol_m)):
+            if np.all(np.isclose(v_coords[:, axis], box_hi_um[axis], atol=tol_um)):
                 on_box = True
                 break
         if on_box:
@@ -453,6 +560,11 @@ def _read_tetgen_eles(p: Path):
         region_tags = body[:, 1 + n_per_cell].astype(np.int32)
     else:
         region_tags = np.zeros(n_cells, dtype=np.int32)
+    unique, counts = np.unique(region_tags, return_counts=True)
+    print(
+        f"[body_fitted] tetgen .ele: n_cells={n_cells}, n_attrs={n_attrs}, "
+        f"region tags: {dict(zip(unique.tolist(), counts.tolist()))}"
+    )
     return cells, region_tags
 
 
