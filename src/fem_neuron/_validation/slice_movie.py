@@ -50,8 +50,10 @@ class SliceExtractor:
         bbox_um: tuple[tuple[float, float, float], tuple[float, float, float]],
         grid_um: float = 2.0,
         slice_thickness_um: float = 5.0,
+        max_dof_dist_um: float | None = None,
     ):
         import dolfinx
+        import dolfinx.geometry as dgeom
 
         self.problem = problem
         self.plane = plane
@@ -100,50 +102,40 @@ class SliceExtractor:
         tdim = mesh.topology.dim
         fdim = tdim - 1
 
-        # ECS phi_e DOFs (excluding membrane DOFs whose value is the
-        # membrane-side trace, not bulk ECS).
-        phi_e_func = problem.wh[1][problem.N_ions]
-        fs = phi_e_func.function_space
-        ecs_cells = problem.subdomains.indices[problem.subdomains.values == 2]
-        ecs_dofs = dolfinx.fem.locate_dofs_topological(fs, tdim, ecs_cells)
+        # Membrane facets cached for the phi_m DOF block below.
         membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
-        membrane_phi_e_dofs = dolfinx.fem.locate_dofs_topological(
-            fs, fdim, membrane_facets,
-        )
-        ecs_only_dofs = np.setdiff1d(ecs_dofs, membrane_phi_e_dofs)
-        all_coords_m = fs.tabulate_dof_coordinates()
-        ecs_coords_m = all_coords_m[ecs_only_dofs]
 
-        # Restrict to DOFs near the slicing plane.
-        delta = np.abs(ecs_coords_m[:, self.fixed_axis] - self.fixed_value_m)
-        in_slab = delta < thick_m
-        self._ecs_dofs_slab = ecs_only_dofs[in_slab]
-        self._ecs_coords_slab_m = ecs_coords_m[in_slab]
-
-        if len(self._ecs_dofs_slab) == 0:
-            raise RuntimeError(
-                f"No ECS DOFs within ±{slice_thickness_um/2:.1f} µm of "
-                f"plane {plane}; widen slice_thickness_um."
-            )
-
-        # For each grid point: nearest ECS DOF's index in `_ecs_dofs_slab`.
-        # Use a 2D KDTree over the (h, v) axes of the slab DOF coords.
-        from scipy.spatial import cKDTree
-        slab_2d_um = self._ecs_coords_slab_m[:, [self.h_axis, self.v_axis]] * 1e6
-        grid_2d_um = pts_um[:, [self.h_axis, self.v_axis]]
-        kd = cKDTree(slab_2d_um)
-        distances, nearest = kd.query(grid_2d_um, k=1)
-        self._grid_to_slab = nearest
-        # Mask: only color a grid cell if its nearest DOF is reasonably
-        # close (≤ 1.5 × grid_um). Else the grid cell is "outside ECS"
-        # (likely inside ICS or beyond outer wall) and we render NaN.
-        max_dist_um = max(grid_um * 1.5, 3.0)
-        self._grid_valid_mask = distances <= max_dist_um
-        n_valid = int(self._grid_valid_mask.sum())
+        # "In ECS" decision via cell tags + remember the cell idx for
+        # Function.eval. We DON'T snap grid points to nearest DOFs;
+        # instead we evaluate the FE basis at the exact grid point,
+        # giving a smooth (CG1: linearly-interpolated) value independent
+        # of where mesh DOFs happen to land. This produces smooth
+        # heatmaps regardless of graded-mesh resolution.
+        bb_tree = dgeom.bb_tree(mesh, tdim)
+        candidates = dgeom.compute_collisions_points(bb_tree, self._grid_pts_m)
+        colliding = dgeom.compute_colliding_cells(mesh, candidates, self._grid_pts_m)
+        ecs_cell_set = set(int(c) for c in problem.subdomains.indices[
+            problem.subdomains.values == 2
+        ])
+        n_pts = self._grid_pts_m.shape[0]
+        in_ecs_mask = np.zeros(n_pts, dtype=bool)
+        ecs_cell_for_pt = np.full(n_pts, -1, dtype=np.int64)
+        for i in range(n_pts):
+            links = colliding.links(i)
+            for c in links:
+                ci = int(c)
+                if ci in ecs_cell_set:
+                    in_ecs_mask[i] = True
+                    ecs_cell_for_pt[i] = ci
+                    break
+        self._grid_valid_mask = in_ecs_mask
+        self._ecs_pts_m = self._grid_pts_m[in_ecs_mask]
+        self._ecs_cell_idx = ecs_cell_for_pt[in_ecs_mask]
+        self._ecs_pt_local_idx = np.flatnonzero(in_ecs_mask)
+        n_valid = int(in_ecs_mask.sum())
         print(
             f"[slice] plane={plane}, grid {len(h_vals)}×{len(v_vals)} "
-            f"({grid_2d_um.shape[0]} pts); {n_valid} mapped to ECS DOFs "
-            f"(slab has {len(self._ecs_dofs_slab)} DOFs)"
+            f"({n_pts} pts); {n_valid} inside ECS"
         )
 
         # Membrane phi_m DOFs in the slicing slab
@@ -160,11 +152,16 @@ class SliceExtractor:
         print(f"[slice] {len(self._mem_dofs_slab)} membrane phi_m DOFs in slab")
 
     def eval_snapshot(self, t_s: float) -> SliceSnapshot:
+        """Evaluate phi_e at the exact ECS grid points via the FE basis
+        (CG1: linear interpolation), then read phi_m at slab membrane
+        DOFs. Returns a SliceSnapshot ready to plot.
+        """
         p = self.problem
-        phi_e_arr = p.wh[1][p.N_ions].x.array
-        slab_vals = phi_e_arr[self._ecs_dofs_slab]   # one V per slab DOF
+        phi_e_func = p.wh[1][p.N_ions]
         full = np.full(self._grid_pts_m.shape[0], np.nan, dtype=np.float64)
-        full[self._grid_valid_mask] = slab_vals[self._grid_to_slab[self._grid_valid_mask]]
+        if self._ecs_pts_m.shape[0] > 0:
+            vals = phi_e_func.eval(self._ecs_pts_m, self._ecs_cell_idx)
+            full[self._ecs_pt_local_idx] = vals.ravel()
         phi_e_grid = full.reshape(self._grid_shape)
 
         phi_m_arr = p.phi_m_prev.x.array[self._mem_dofs_slab]

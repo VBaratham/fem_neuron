@@ -59,6 +59,7 @@ class BranchedScenario:
     graded_h_membrane_um: float = 1.5
     graded_h_outer_um: float = 80.0
     graded_grade_distance_um: float | None = None
+    optimize_netgen: bool = False
 
     # Outer-wall BC mode. "dirichlet" = full Dirichlet on phi_e and (by
     # default) ion concentrations at the wall — concentrations pin is the
@@ -155,6 +156,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         h_membrane_um=scenario.graded_h_membrane_um,
         h_outer_um=scenario.graded_h_outer_um,
         grade_distance_um=scenario.graded_grade_distance_um,
+        optimize_netgen=scenario.optimize_netgen,
     )
     mesh_stem = work_dir / "branched"
     mesh_path = cylinder_branched_to_xdmf(mesh_spec, mesh_stem)

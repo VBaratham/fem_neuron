@@ -34,9 +34,11 @@ def main():
         mechanism="hh",
         direct_solver=False,
     )
+    # Full ECS box: cell radius 10 + pad 80 → box ±90 in x, ±L/2 ± pad
+    # in z (L=20, pad=80) → box ±90 in z.
     slice_spec = {
         "plane": "y=0",
-        "bbox_um": ((-100.0, 0.0, -50.0), (100.0, 0.0, 50.0)),
+        "bbox_um": ((-95.0, 0.0, -95.0), (95.0, 0.0, 95.0)),
         "grid_um": 1.5,
         "slice_thickness_um": 3.0,
     }

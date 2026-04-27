@@ -65,6 +65,11 @@ class BranchedMeshSpec:
     h_membrane_um: float = 1.0
     h_outer_um: float = 80.0
     grade_distance_um: float | None = None
+    # Tet-quality post-processing: gmsh's Netgen optimizer typically
+    # repositions interior vertices to improve worst-element quality.
+    # Off by default for backwards-compat; on noticeably improves the
+    # FEM-vs-NEURON match in our M4 diagnostic.
+    optimize_netgen: bool = False
 
     @property
     def cell_bbox_um(self) -> tuple[np.ndarray, np.ndarray]:
@@ -197,6 +202,8 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
         gmsh.model.mesh.field.setAsBackgroundMesh(f_th)
 
         gmsh.model.mesh.generate(3)
+        if spec.optimize_netgen:
+            gmsh.model.mesh.optimize("Netgen")
 
         with tempfile.TemporaryDirectory() as tmp:
             msh_path = Path(tmp) / "branched.msh"

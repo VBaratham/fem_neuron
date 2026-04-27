@@ -36,11 +36,12 @@ def main():
         sample_x_norm=(0.0, 0.25, 0.5, 0.75, 1.0),
         direct_solver=False,
     )
-    # Y=0 slice spans the cable (z from -500 to +500 in mesh frame, since
-    # cylinder is centered at z=0 in cylinder_compare) plus pad in x.
+    # y=0 slice covering the FULL ECS box: cable extent ±L/2 plus pad
+    # in z, and ±(R+pad) in x. With L=1000, R=5, pad=200 → box is
+    # ±205 µm in x, ±700 µm in z.
     slice_spec = {
         "plane": "y=0",
-        "bbox_um": ((-200.0, 0.0, -500.0), (200.0, 0.0, 500.0)),
+        "bbox_um": ((-210.0, 0.0, -710.0), (210.0, 0.0, 710.0)),
         "grid_um": 4.0,
         "slice_thickness_um": 8.0,
     }

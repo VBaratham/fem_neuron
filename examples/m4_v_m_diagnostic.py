@@ -67,7 +67,9 @@ def run_fem_single(L_um: float, diam_um: float,
                    t_stop_ms: float, dt_ms: float,
                    I_inj_nA: float,
                    ecs_pad_um: float, h_membrane_um: float,
-                   h_outer_um: float, grade_distance_um: float):
+                   h_outer_um: float, grade_distance_um: float,
+                   optimize_netgen: bool = False,
+                   v_e_probes_um: tuple = ()):
     from fem_neuron.mesh.branched import SectionPath
     from fem_neuron._validation.branched_compare import (
         BranchedScenario, run_fem_branched,
@@ -97,24 +99,32 @@ def run_fem_single(L_um: float, diam_um: float,
         graded_h_outer_um=h_outer_um,
         graded_grade_distance_um=grade_distance_um,
         sample_positions_um=samples,
+        probe_positions_um=tuple(v_e_probes_um),
         outer_wall_bc="dirichlet",
         dirichlet_concentrations_at_wall=False,
+        optimize_netgen=optimize_netgen,
     )
     with tempfile.TemporaryDirectory(prefix="fem_diag_") as tmp:
         res = run_fem_branched(scen, work_dir=Path(tmp))
-    return {
+    out = {
         "t_ms": res.t_s * 1e3,
         "v0":   res.V_m_xt_V[0] * 1e3,
         "v_mid":res.V_m_xt_V[1] * 1e3,
         "v1":   res.V_m_xt_V[2] * 1e3,
     }
+    if v_e_probes_um:
+        out["v_e_probe_xt_V"] = res.extra["V_e_probe_xt_V"]
+    return out
 
 
 def run_case(label: str, L_um: float, diam_um: float,
              ecs_pad_um: float, h_membrane_um: float,
-             h_outer_um: float, grade_distance_um: float):
+             h_outer_um: float, grade_distance_um: float,
+             optimize_netgen: bool = False,
+             v_e_probes_um: tuple = ()):
     import sys, traceback
-    print(f"\n=== {label}: L={L_um}µm, d={diam_um}µm ===", flush=True)
+    print(f"\n=== {label}: L={L_um}µm, d={diam_um}µm "
+          f"(optimize_netgen={optimize_netgen}) ===", flush=True)
     try:
         neu = run_neuron_single(L_um, diam_um, 50.0, 0.5, 0.5)
         fem = run_fem_single(
@@ -123,6 +133,8 @@ def run_case(label: str, L_um: float, diam_um: float,
             h_membrane_um=h_membrane_um,
             h_outer_um=h_outer_um,
             grade_distance_um=grade_distance_um,
+            optimize_netgen=optimize_netgen,
+            v_e_probes_um=v_e_probes_um,
         )
     except Exception as e:
         print(f"  *** CASE FAILED: {e!r}", flush=True)
@@ -141,9 +153,62 @@ def run_case(label: str, L_um: float, diam_um: float,
           f"sec(0)={neu['v0'][final]-fem['v0'][final]:+7.3f}  "
           f"sec(0.5)={neu['v_mid'][final]-fem['v_mid'][final]:+7.3f}  "
           f"sec(1)={neu['v1'][final]-fem['v1'][final]:+7.3f}  mV", flush=True)
+    if v_e_probes_um and "v_e_probe_xt_V" in fem:
+        v_e_arr = fem["v_e_probe_xt_V"][:, final] * 1e6  # µV
+        # Match probes to LSA on NEURON i_mem at the same r at t_final
+        try:
+            from fem_neuron._validation import (
+                cgx_sigma_e_S_per_m, line_source_potential,
+                record_neuron_segment_imem, finalize_neuron_recording,
+            )
+            # We need NEURON's i_mem; rerun NEURON with imem recording.
+            from neuron import h
+            h.load_file("stdrun.hoc")
+            sec = h.Section(name="cab2")
+            sec.L = L_um; sec.diam = diam_um
+            sec.Ra = 100; sec.cm = 1
+            sec.nseg = max(21, int(L_um // 10))
+            sec.insert("pas")
+            for s in sec:
+                s.pas.g = 1e-4; s.pas.e = -70.0
+            h.pt3dclear(sec=sec)
+            h.pt3dadd(0.0, 0.0, 0.0, diam_um, sec=sec)
+            h.pt3dadd(0.0, 0.0, L_um, diam_um, sec=sec)
+            ic = h.IClamp(sec(0.0))
+            ic.delay = 0.0; ic.dur = 50.0; ic.amp = 0.5
+            t_vec = h.Vector().record(h._ref_t)
+            imem_rec, imem_h = record_neuron_segment_imem([sec])
+            h.dt = 0.5
+            h.finitialize(-70.0)
+            h.continuerun(50.0)
+            imem = finalize_neuron_recording(imem_rec, imem_h, t_vec)
+            probes_arr = np.asarray(v_e_probes_um)
+            V_e_lsa = line_source_potential(
+                probes_arr, imem.p1_um, imem.p2_um, imem.imem_st,
+                sigma_S_per_m=cgx_sigma_e_S_per_m(), r_min_um=1.0,
+            ) * 1e6
+            lsa_final = V_e_lsa[:, -1]
+            print("  V_e at t_final, FEM (direct) vs LSA(NEU i_mem):",
+                  flush=True)
+            for p, fv, lv in zip(probes_arr, v_e_arr, lsa_final):
+                ratio = fv / lv if lv != 0 else float("nan")
+                print(f"    r={p[1]:6.1f} µm: FEM {fv:8.3f} µV  "
+                      f"LSA {lv:8.3f} µV  ratio {ratio:5.2f}", flush=True)
+        except Exception as exc:
+            print(f"  (V_e LSA comparison failed: {exc})", flush=True)
     return neu, fem
 
 
+_V_E_PROBES = (
+    (0.0, 8.0, 500.0),
+    (0.0, 13.0, 500.0),
+    (0.0, 25.0, 500.0),
+    (0.0, 50.0, 500.0),
+    (0.0, 100.0, 500.0),
+    (0.0, 300.0, 500.0),
+    (0.0, 600.0, 500.0),
+    (0.0, 900.0, 500.0),
+)
 CASES = {
     "A": dict(L_um=1000.0, diam_um=10.0, ecs_pad_um=200.0,
               h_membrane_um=2.5, h_outer_um=80.0, grade_distance_um=200.0,
@@ -156,7 +221,17 @@ CASES = {
               label="C: long thin"),
     "D": dict(L_um=1000.0, diam_um=10.0, ecs_pad_um=1000.0,
               h_membrane_um=1.5, h_outer_um=100.0, grade_distance_um=300.0,
+              v_e_probes_um=_V_E_PROBES,
               label="D: M1-like, M3.5 mesh params (pad=1000, h_m=1.5)"),
+    "D_netgen": dict(L_um=1000.0, diam_um=10.0, ecs_pad_um=1000.0,
+                     h_membrane_um=1.5, h_outer_um=100.0, grade_distance_um=300.0,
+                     optimize_netgen=True,
+                     v_e_probes_um=_V_E_PROBES,
+                     label="D_netgen: case D + gmsh.OptimizeMesh('Netgen')"),
+    "D_fine": dict(L_um=1000.0, diam_um=10.0, ecs_pad_um=1000.0,
+                   h_membrane_um=1.0, h_outer_um=100.0, grade_distance_um=300.0,
+                   v_e_probes_um=_V_E_PROBES,
+                   label="D_fine: case D with finer h_membrane=1.0"),
     "E": dict(L_um=200.0, diam_um=4.0, ecs_pad_um=300.0,
               h_membrane_um=1.0, h_outer_um=40.0, grade_distance_um=80.0,
               label="E: M4-like with finer mesh + bigger pad"),

@@ -50,11 +50,12 @@ def main():
         dirichlet_concentrations_at_wall=False,
     )
 
-    # Slice spec: y=0 plane covers the entire Y-junction (parent along z,
-    # daughters in x). Bbox spans the cell + a margin on each side.
+    # y=0 slice covering the FULL ECS box. With cell extent x∈[-200,200],
+    # z∈[0,200] and pad=100, the box is x∈[-300,300], z∈[-100,300]. We
+    # already covered that bbox; making it explicit.
     slice_spec = {
         "plane": "y=0",
-        "bbox_um": ((-300.0, 0.0, -100.0), (300.0, 0.0, 300.0)),
+        "bbox_um": ((-310.0, 0.0, -110.0), (310.0, 0.0, 310.0)),
         "grid_um": 2.0,
         "slice_thickness_um": 6.0,
     }
