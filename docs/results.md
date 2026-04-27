@@ -7,16 +7,22 @@ What's been validated, what's still open. One section per validation script.
 - **M1 (passive cylinder)**: FEM stack works end-to-end. With graded mesh + pad=1000 µm (mm-scale box), V_m at sec(0) = -51.85 mV vs NEURON's -52.14 — gap **0.3 mV**. The previously-reported 4 mV V_m gap was largely a numerical artifact from coarse staircase mesh + small box, not the KNP-EMI Cl-accumulation effect we initially blamed. (Cl accumulation is a real but smaller residual effect.)
 - **M2 (h shim)**: drives the FEM stack from a NEURON-style API. Acceptance test confirms 0.000 mV difference between shim-driven and direct-driven simulations of the same scenario.
 - **M3 (HH single compartment)**: AP shape matches NEURON to ~2-3 mV on peaks/AHPs once reversal potentials are aligned. Slight (~3 ms) inter-spike timing offset, smaller now that M1 V_m gap is reduced.
-- **M3.5 (graded mesh + V_e validation)**: 🚧 in progress. Headline result on the M1 IClamp scenario with graded gmsh mesh + ecs_pad=1000 µm: FEM-direct V_e at 14 probes (r=6 to r=900 µm at z=-300) tracks LSA-on-FEM-i_mem within ~10-20% across the entire range (smooth log-radial decay). The remaining ~3× gap to LSA-on-NEURON-i_mem is **apparent KNP-EMI vs cable-equation physics** (different membrane currents) — but flagged as suspicious because V_m at sec(0) matches NEURON closely; investigation in progress. Also confirmed: with mm-scale box, the unpatched and patched cgx Dirichlet paths give identical results — our `dirichlet_concentrations_at_wall=False` patch is only critical for small (≤100 µm) boxes.
+- **M3.5 (graded mesh + V_e validation)**: ✅ **passing**. Headline result on the M1 IClamp scenario with graded gmsh mesh + ecs_pad=1000 µm: LSA on NEURON i_mem and LSA on FEM i_mem **agree within ~5-7% across r=6 to r=900 µm at z=-300** — FEM and NEURON produce essentially the same membrane currents. **FEM-direct V_e tracks LSA within ~20%** (smooth log-radial decay), the remaining gap attributable to finite-box / mesh-resolution / time-discretization. Bonus: with mm-scale box, the unpatched and patched cgx Dirichlet paths give identical results — our `dirichlet_concentrations_at_wall=False` patch is only critical for small (≤100 µm) boxes.
 
-### Resolution of earlier confusion (2026-04-26 evening)
+### Resolution of earlier confusion (2026-04-26)
 
-Several earlier "findings" turned out to be artifacts of small uniform-box meshing combined with one specific cgx bug:
+The journey through M1+M3.5 found and fixed three real bugs and overturned several intermediate claims:
 
-1. **"FEM phi_e is non-axisymmetric in the bulk"** → was the cgx `dirichlet_bcs=True` bug: the Dirichlet path also pinned ECS ion concentrations to initial values at the wall, creating spurious Nernst-Planck fluxes. Found via reduction test (equal ICS/ECS concentrations + V_init=E_leak + no IClamp → expected phi_e=0 → measured ±628 µV wandering). Patched in `KNPEMIx_problem.setup_boundary_conditions` (opt-in via `dirichlet_concentrations_at_wall=False`).
-2. **"FEM phi_e plateaus at ~258 µV regardless of pad"** → was a combination of the same Dirichlet bug + coarse staircase mesh + box too small in z. With graded mesh + pad=1000 µm, FEM phi_e shows proper smooth radial decay.
-3. **"M1 V_m gap is ~4 mV explained by Cl accumulation"** → mostly a numerical artifact. With graded mesh + bigger box, V_m at sec(0) is within 0.3 mV of NEURON. Cl accumulation effect remains real but is much smaller than the 20% we estimated from charge_balance on the small-box uniform mesh.
-4. **"FEM-vs-LSA gap is LSA's near-field failure"** → wrong on direction and cause. After the fixes above, FEM-direct tracks LSA-on-FEM-i_mem closely. The gap to LSA-on-NEURON-i_mem is whatever fundamental physics difference exists between the two simulators' membrane currents.
+1. **Sample-position bug (morning)** — membrane DOF locator was treating cable coords as FEM-frame coords. Fixed; redid all five M1 diagnostics on properly-positioned data.
+2. **cgx Dirichlet BC bug (afternoon)** — `dirichlet_bcs=True` pinned ECS ion concentrations to initial values at the wall, creating spurious Nernst-Planck fluxes. Found via reduction test (equal ICS/ECS concentrations + no source → expected phi_e=0 → measured ±628 µV wandering). Patched in cgx with opt-in `dirichlet_concentrations_at_wall=False`.
+3. **NEURON i_membrane unit bug (evening)** — `seg._ref_i_membrane_` with `cvode.use_fast_imem(1)` returns per-segment current in **nA**, not mA/cm² density. We were inflating it by `area_cm2 × 1e6 ≈ 3` for our M1 segments. This single bug explained essentially all the apparent "FEM-vs-LSA gap" and "real KNP-EMI vs cable physics differences" we'd been chasing. Caught by integrating per-segment i_mem and finding NEURON sum = 1.55 nA = 3× I_inj — physically impossible at quasi-steady state.
+
+Earlier intermediate claims that turned out to be artifacts of the above:
+- ~~"FEM phi_e is non-axisymmetric in the bulk"~~ → was the cgx Dirichlet bug.
+- ~~"FEM phi_e plateaus at ~258 µV regardless of pad"~~ → cgx Dirichlet bug + coarse staircase mesh + box too small in z.
+- ~~"M1 V_m gap is ~4 mV explained by Cl accumulation"~~ → mostly numerical (mesh + small box). With graded mesh + 1 mm pad, V_m at sec(0) is within 0.3-1 mV of NEURON across the entire cable. Cl-accumulation effect is real but small.
+- ~~"FEM-vs-LSA gap is LSA's near-field failure"~~ → 70× gap was the cgx Dirichlet bug + ~3× was the i_mem unit bug. After fixing both: FEM tracks LSA within ~20%.
+- ~~"LSA on FEM i_mem is 1/3 of LSA on NEURON i_mem (real KNP-EMI vs cable physics)"~~ → was the i_mem unit bug. Post-fix, the two LSAs agree within 5-7%.
 
 ## M1: passive cylinder
 
