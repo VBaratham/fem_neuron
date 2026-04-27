@@ -159,9 +159,18 @@ def _parse_hoc(config: dict) -> dict:
     h.load_file("stdrun.hoc")  # standard run-control library
 
     # Load any compiled mechanism libraries first (required so the HOC's
-    # `insert <mech>` succeeds).
+    # `insert <mech>` succeeds). NEURON also auto-loads from
+    # `<cwd>/<arch>/libnrnmech.*` on import; if that's the same library
+    # we'd be loading explicitly, the second load raises "user defined
+    # name already exists" — treat that as benign (mechs are registered
+    # exactly once, by NEURON's auto-load).
     for dll in config.get("nrn_load_dlls", []):
-        ok = h.nrn_load_dll(dll)
+        try:
+            ok = h.nrn_load_dll(dll)
+        except RuntimeError as exc:
+            if "already exists" in str(exc):
+                continue
+            raise
         if not ok:
             raise RuntimeError(f"h.nrn_load_dll({dll!r}) failed (returned 0)")
 

@@ -386,6 +386,13 @@ class _HFacade:
         from fem_neuron.mechanisms.registry import get_registry
         self._mech_registry = get_registry()
         self._mech_registry.discover_default()
+        # Auto-discover NEURON-side compiled mechanism libraries
+        # (`<arch>/libnrnmech.{dylib,so}`) produced by `nrnivmodl` /
+        # `compile_mods`. These get passed to the HOC subprocess parser
+        # so it can resolve `insert <suffix>` calls.
+        self._neuron_dlls: list[Path] = list(
+            self._mech_registry.discover_neuron_libs_default()
+        )
 
     # --- factories ---
 
@@ -430,7 +437,10 @@ class _HFacade:
         if "stdrun.hoc" in str(path):
             return
         from fem_neuron._validation.hoc_subprocess import parse_hoc_subprocess
-        parsed = parse_hoc_subprocess(path)
+        parsed = parse_hoc_subprocess(
+            path,
+            nrn_load_dlls=[str(p) for p in self._neuron_dlls],
+        )
         self._populate_from_parsed_hoc(parsed)
 
     def _populate_from_parsed_hoc(self, parsed: dict) -> None:

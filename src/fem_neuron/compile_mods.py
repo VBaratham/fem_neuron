@@ -1,18 +1,21 @@
 """CLI: ``python -m fem_neuron.compile_mods <dir>`` — fem_neuron's `nrnivmodl`.
 
-Walks a directory of NEURON `.mod` files, parses each via the BBP nmodl
-Python AST that ships with NEURON, runs the codegen pipeline
-(`fem_neuron._codegen`), and emits a Python file per mechanism into
-``<dir>/_fem_neuron_generated/<suffix>.py``. The output directory is a
-regular Python package (we drop an ``__init__.py`` next to the
-generated files) so the user can register the resulting `IonicModel`
-subclasses with the shim::
+Walks a directory of NEURON `.mod` files and produces TWO compiled
+artifacts side-by-side:
 
-    python -m fem_neuron.compile_mods ./mods/
+  1. ``<dir>/_fem_neuron_generated/<suffix>.py`` — Python `IonicModel`
+     subclasses from the codegen pipeline. The shim's auto-discovery
+     picks these up so `sec.insert("<suffix>")` works in user code.
+  2. ``<dir>/<arch>/libnrnmech.{dylib,so}`` — the standard NEURON
+     compiled mechanism library, produced by running ``nrnivmodl``
+     in `<dir>`. Required when `h.load_file("model.hoc")` ingests a
+     HOC that does ``insert <suffix>`` (the NEURON subprocess parser
+     has to load these to recognize the suffix).
 
-    from fem_neuron import h
-    h.load_mechanisms("./mods/_fem_neuron_generated")
-    sec.insert("CaT")  # whatever SUFFIX the .mod declared
+Running both is the moral equivalent of NEURON's `nrnivmodl <dir>`
+plus our codegen — one command, one workflow. Use ``--no-nrnivmodl``
+to skip the NEURON-side compile (e.g. on systems without a working
+nrnivmodl, or if you only need the FEM solve and won't use HOC).
 
 VERBATIM blocks raise ``NotImplementedError`` per the M6 limitation
 note; the CLI prints which file/line tripped the check and continues
@@ -23,6 +26,8 @@ big channel library).
 from __future__ import annotations
 
 import argparse
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -45,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--continue-on-error", action="store_true",
         help="Skip mod files that fail (e.g. VERBATIM); print the error and continue.",
+    )
+    parser.add_argument(
+        "--no-nrnivmodl", action="store_true",
+        help="Skip the NEURON-side compile (`nrnivmodl <dir>`). Use when "
+             "you only need the FEM-side IonicModel classes and won't ingest "
+             "HOC files.",
     )
     args = parser.parse_args(argv)
 
@@ -88,9 +99,64 @@ def main(argv: list[str] | None = None) -> int:
                 raise
 
     print()
-    print(f"compiled: {n_ok} ok, {n_err} skipped/errored")
+    print(f"FEM-side: compiled {n_ok} ok, {n_err} skipped/errored")
     print(f"output:   {out_dir}")
+
+    # NEURON-side compile via nrnivmodl, unless skipped.
+    if not args.no_nrnivmodl:
+        nrn_status = _run_nrnivmodl(mod_dir)
+        if nrn_status is not None:
+            print(f"NEURON-side library: {nrn_status}")
     return 0 if n_err == 0 else 1
+
+
+def _run_nrnivmodl(mod_dir: Path) -> Path | None:
+    """Run `nrnivmodl <mod_dir>` and return the path to the resulting
+    libnrnmech library, or None if `nrnivmodl` isn't available.
+
+    nrnivmodl writes its output to `<CWD>/<arch>/` — we run it with CWD
+    set to `mod_dir`'s parent (so the arch dir lands next to the .mods,
+    matching NEURON's canonical layout). Resulting library:
+    `<mod_dir>/<arch>/libnrnmech.{dylib,so}`.
+    """
+    nrnivmodl = shutil.which("nrnivmodl")
+    if nrnivmodl is None:
+        print(
+            "warning: `nrnivmodl` not on PATH — skipping NEURON-side compile.",
+            file=sys.stderr,
+        )
+        return None
+
+    # nrnivmodl args: directory of mods (or "." for CWD). Output goes to
+    # CWD/<arch>/. We chdir into mod_dir and run with arg ".".
+    print(f"\nNEURON-side: running `nrnivmodl .` in {mod_dir} …")
+    try:
+        result = subprocess.run(
+            [nrnivmodl, "."],
+            cwd=mod_dir,
+            capture_output=True, text=True,
+        )
+    except OSError as exc:
+        print(f"error: nrnivmodl failed to launch: {exc}", file=sys.stderr)
+        return None
+
+    if result.returncode != 0:
+        print("error: nrnivmodl exited non-zero. stderr:", file=sys.stderr)
+        print(result.stderr, file=sys.stderr)
+        return None
+
+    # Find the resulting library.
+    candidates = list(mod_dir.glob("*/libnrnmech.dylib")) + list(
+        mod_dir.glob("*/libnrnmech.so")
+    )
+    if not candidates:
+        print(
+            "warning: nrnivmodl succeeded but no libnrnmech library found "
+            f"under {mod_dir}",
+            file=sys.stderr,
+        )
+        return None
+    return candidates[0]
 
 
 if __name__ == "__main__":

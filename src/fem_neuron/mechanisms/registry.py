@@ -86,6 +86,22 @@ class _Registry:
                     paths.append(candidate)
         return self.discover(paths)
 
+    def discover_neuron_libs_default(self) -> list[Path]:
+        """Auto-discover NEURON `libnrnmech.{dylib,so}` libraries in CWD.
+
+        Mirrors `discover_default` for the FEM-side codegen output, but
+        finds the NEURON-side compiled mechanism libraries produced by
+        `nrnivmodl` (also bundled into `compile_mods` as the NEURON-side
+        compile). Path layout: `./<arch>/libnrnmech.*` or
+        `./<subdir>/<arch>/libnrnmech.*`. Returns absolute paths.
+        """
+        cwd = Path.cwd()
+        out = _find_libnrnmech_under(cwd)
+        for child in cwd.iterdir():
+            if child.is_dir():
+                out.extend(_find_libnrnmech_under(child))
+        return out
+
     def discover(self, paths: Iterable[Path | str]) -> list[str]:
         """Scan each `path` for `<suffix>.py` modules and register them.
 
@@ -115,6 +131,25 @@ class _Registry:
 # -----------------------------------------------------------------------------
 # Module loading helpers.
 # -----------------------------------------------------------------------------
+
+
+def _find_libnrnmech_under(root: Path) -> list[Path]:
+    """Find any `libnrnmech.{dylib,so}` one level under `root`.
+
+    Matches NEURON's `<arch>/libnrnmech.*` layout (e.g. `arm64/`, `x86_64/`)
+    that `nrnivmodl` produces. Returns absolute paths.
+    """
+    if not root.is_dir():
+        return []
+    out: list[Path] = []
+    for child in root.iterdir():
+        if not child.is_dir():
+            continue
+        for ext in ("dylib", "so"):
+            p = child / f"libnrnmech.{ext}"
+            if p.exists():
+                out.append(p.resolve())
+    return out
 
 
 def _import_generated_module(py_path: Path, suffix: str) -> type | None:
