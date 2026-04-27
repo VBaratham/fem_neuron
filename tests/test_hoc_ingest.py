@@ -145,3 +145,51 @@ def test_load_file_stdrun_is_noop(tmp_path: Path):
     from fem_neuron import h
     h.load_file("stdrun.hoc")
     assert len(h._sections) == 0
+
+
+def test_per_section_custom_mech_param_kwargs_filter(tmp_path: Path):
+    """Verify `_build_multi_mech_class_list` plumbs per-section overrides
+    into IonicModel constructor kwargs and filters out NMODL ASSIGNED /
+    STATE entries that aren't constructor params.
+
+    We bypass the HOC parser here (it'd need `nrnivmodl` to register
+    the suffix with NEURON) and directly populate `sec._mech_params`
+    as `_apply_builtin_mech_params` would after a successful HOC
+    parse, then call the builder to verify the kwarg shape.
+    """
+    _reset_shim()
+    from fem_neuron import h
+    from fem_neuron.mechanisms._generated.hh import HhGenerated
+    from fem_neuron._h import _build_multi_mech_class_list
+
+    # Pretend the registry already has "hh_codegen" pointing at HhGenerated.
+    # (In real use the suffix matches the .mod file's SUFFIX; here we just
+    # need a non-builtin name so the dispatch goes through the custom path.)
+    h._mech_registry.register("hh_codegen", HhGenerated)
+
+    sec = h.Section()
+    sec.insert("hh_codegen")
+    sec._mech_params["hh_codegen"] = {
+        # PARAMETER overrides — these should flow through.
+        "gnabar": 0.5,
+        "gkbar": 0.1,
+        # NMODL ASSIGNED / STATE values — psection() returns these too,
+        # but they aren't constructor params and must be filtered out.
+        "m": 0.05, "h": 0.6, "n": 0.32,
+        "minf": 0.05, "mtau": 0.24,
+    }
+
+    classes = _build_multi_mech_class_list(sec, h._mech_registry)
+    assert len(classes) == 1
+    cls, kwargs = classes[0]
+    assert cls is HhGenerated
+    assert kwargs["gnabar"] == pytest.approx(0.5)
+    assert kwargs["gkbar"] == pytest.approx(0.1)
+    assert kwargs["time_steps_ODE"] == 25  # default added by builder
+    # Non-overridden params (gl, el) shouldn't appear — constructor falls
+    # back to its declared defaults.
+    assert "gl" not in kwargs
+    assert "el" not in kwargs
+    # NMODL ASSIGNED/STATE entries must be filtered out.
+    for forbidden in ("m", "h", "n", "minf", "mtau"):
+        assert forbidden not in kwargs, f"NMODL state {forbidden!r} leaked into kwargs"

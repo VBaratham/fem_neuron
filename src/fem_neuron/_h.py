@@ -232,6 +232,10 @@ class _Section:
         self._pas_g: float = 0.001     # S/cm²
         self._pas_e: float = -65.0     # mV
         self._hh: dict = {}            # hh-mech params; reads see NEURON defaults
+        # Per-section parameter values for codegen-emitted mechanisms,
+        # keyed by NMODL SUFFIX. Populated by `_apply_builtin_mech_params`
+        # during HOC ingest; consumed by `_build_multi_mech_class_list`.
+        self._mech_params: dict[str, dict[str, float]] = {}
         # Topology (set by Section.connect; root section has parent_section=None)
         self._parent_section: _Section | None = None
         self._parent_x: float = 1.0
@@ -610,33 +614,20 @@ class _HFacade:
                 "Currently supported: 'pas' (M2), 'hh' (M3), and any NMODL "
                 "mechanism compiled via `python -m fem_neuron.compile_mods`."
             )
-        # Single-mechanism case: route through legacy `mechanism` strings
-        # ("passive" / "hh" / "custom" with custom_mechanism_class) so the
-        # existing M2/M3/M6 paths stay unchanged. Multi-mechanism case
-        # routes through "custom" with a list of (class, kwargs).
+        # Mechanism dispatch:
+        #   - single built-in (`pas` / `hh`) → legacy mechanism string
+        #     ("passive" / "hh") — keeps M2/M3 and the per-ion-leak
+        #     bookkeeping in cylinder_compare unchanged.
+        #   - everything else (single custom mech, or any multi-mech) →
+        #     mechanism="custom" with a list of (class, kwargs) so
+        #     per-section parameter overrides flow through.
         custom_mech_class: type | None = None
         custom_mech_classes: list[tuple[type, dict]] = []
-        if len(sec._mechanisms) == 1:
-            (mech_name,) = sec._mechanisms
-            if mech_name == "pas":
-                mechanism = "passive"
-            elif mech_name == "hh":
-                mechanism = "hh"
-            else:
-                mechanism = "custom"
-                custom_mech_class = self._mech_registry.get(mech_name)
-                if custom_mech_class is None:  # pragma: no cover
-                    raise RuntimeError(
-                        f"sec.insert({mech_name!r}) succeeded but the registry "
-                        f"no longer has the class — this should not happen."
-                    )
+        if sec._mechanisms == {"pas"}:
+            mechanism = "passive"
+        elif sec._mechanisms == {"hh"}:
+            mechanism = "hh"
         else:
-            # Multi-mechanism per section. Build a list of (class, kwargs)
-            # tuples for cgx to instantiate. Each mech contributes its
-            # share of the per-ion membrane current. Built-in `pas`
-            # routes to cgx's `PassiveLeak` (Cl carrier); built-in `hh`
-            # to cgx's `HodgkinHuxley`; everything else to its
-            # codegen-emitted IonicModel.
             mechanism = "custom"
             custom_mech_classes = _build_multi_mech_class_list(
                 sec, self._mech_registry,
@@ -953,18 +944,22 @@ class _Import3dGUI:
 
 
 def _apply_builtin_mech_params(sec: "_Section", mech_name: str, params: dict) -> None:
-    """Apply per-section parameter values for built-in mechanisms.
+    """Apply per-section parameter values for any inserted mechanism.
 
-    HOC scripts set channel densities like ``g_pas = 0.0001`` per
-    section. After parsing, ``params`` is a flat dict of {param_name:
-    value (scalar) | per-segment list}. We only honour scalar values
-    for now; non-uniform densities (per-segment lists) are M&S-scale
-    work and currently silently use the first segment's value.
+    HOC scripts set channel densities like ``g_pas = 0.0001`` or
+    ``gnabar_na = 0.5`` per section. After parsing, ``params`` is a
+    flat dict of {param_name: value (scalar) | per-segment list}. We
+    only honour scalar values for now; non-uniform densities
+    (per-segment lists) silently use the first segment's value.
 
-    For codegen-emitted (custom) mechanisms, parameter overrides are
-    not yet plumbed through to the IonicModel constructor — that's
-    the next M6.5 slice. Today the IonicModel runs with its `.mod`
-    defaults regardless of what HOC sets.
+    Built-ins (`pas`, `hh`) get their parameters stashed on
+    section-level fields used by the legacy single-mech FEM dispatch
+    paths. For codegen-emitted (custom) mechanisms, the parameter
+    dict is stashed on `sec._mech_params[mech_name]` so
+    `_build_multi_mech_class_list` can pass them through to the
+    IonicModel constructor as kwargs (filtered to its actual
+    signature so we don't trip over NMODL ASSIGNED/STATE entries
+    that aren't constructor params).
     """
     if mech_name == "pas":
         if "g" in params:
@@ -975,7 +970,12 @@ def _apply_builtin_mech_params(sec: "_Section", mech_name: str, params: dict) ->
         for key in ("gnabar", "gkbar", "gl", "el"):
             if key in params:
                 sec._hh[key] = float(_scalar(params[key]))
-    # Custom mechs: per-section param plumbing is the next slice.
+    else:
+        # Codegen-emitted mech: stash everything; constructor-kwarg
+        # filtering happens at instantiation time.
+        sec._mech_params[mech_name] = {
+            k: _scalar(v) for k, v in params.items()
+        }
 
 
 def _scalar(v) -> float:
@@ -1016,8 +1016,32 @@ def _build_multi_mech_class_list(sec: "_Section", registry) -> list[tuple[type, 
                     f"sec.insert({mech_name!r}) succeeded but the registry "
                     f"no longer has the class — this should not happen."
                 )
-            out.append((cls, {"time_steps_ODE": 25}))
+            # Per-section overrides from the HOC, filtered to the
+            # constructor's actual kwargs so NMODL ASSIGNED/STATE
+            # entries (`m`, `minf`, `mtau`, …) don't get passed and
+            # blow up with TypeError.
+            override = sec._mech_params.get(mech_name, {})
+            kwargs = _filter_to_init_kwargs(cls, override)
+            kwargs.setdefault("time_steps_ODE", 25)
+            out.append((cls, kwargs))
     return out
+
+
+def _filter_to_init_kwargs(cls: type, candidates: dict) -> dict:
+    """Return the subset of `candidates` that `cls.__init__` accepts."""
+    import inspect
+    try:
+        sig = inspect.signature(cls.__init__)
+    except (TypeError, ValueError):  # pragma: no cover
+        return {}
+    accepted = {
+        name for name, param in sig.parameters.items()
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    }
+    return {k: v for k, v in candidates.items() if k in accepted}
 
 
 def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:
