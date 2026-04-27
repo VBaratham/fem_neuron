@@ -117,9 +117,14 @@ def run_v_e_comparison(fig_dir: Path):
         sample_x_norm=(0.0, 0.5, 1.0),
         I_inj_nA=0.5, inj_x_norm=0.5, inj_extent_norm=1.0,
         mechanism="hh",
-        n_lateral=12,
         direct_solver=False,
-        ecs_pad_um=200.0,
+        # M3.5: graded mesh + mm-scale pad so the box is far enough away
+        # that finite-box artifacts don't pollute the V_e probes.
+        ecs_pad_um=1000.0,
+        use_graded_mesh=True,
+        graded_h_membrane_um=1.5,
+        graded_h_outer_um=80.0,
+        graded_grade_distance_um=300.0,
         probe_positions_um=(
             (15.0, 0.0, 0.0),
             (50.0, 0.0, 0.0),
