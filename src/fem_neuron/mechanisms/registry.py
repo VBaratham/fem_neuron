@@ -158,7 +158,13 @@ def _import_generated_module(py_path: Path, suffix: str) -> type | None:
     The generated module always defines exactly one class whose name is
     ``<Suffix-capitalized>Generated`` (see ``_codegen.emit._class_name_for``),
     e.g. ``hh.py`` defines ``HhGenerated``. We look that up directly.
+
+    Tolerates broken / partially-generated files: any import error
+    (syntax error, missing reference, etc.) is reported to stderr and
+    the file is skipped — auto-discovery shouldn't fail the whole
+    directory because one mech hit a known codegen gap.
     """
+    import warnings
     expected_class = suffix[0].upper() + suffix[1:] + "Generated"
     # Use a unique module name so multiple `_fem_neuron_generated/`
     # directories on disk don't shadow each other in `sys.modules`.
@@ -169,7 +175,16 @@ def _import_generated_module(py_path: Path, suffix: str) -> type | None:
         return None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as exc:  # noqa: BLE001 - any failure → skip this mech
+        sys.modules.pop(mod_name, None)
+        warnings.warn(
+            f"fem_neuron auto-discovery: skipping {py_path.name} "
+            f"({type(exc).__name__}: {exc}).",
+            stacklevel=3,
+        )
+        return None
     cls = getattr(mod, expected_class, None)
     return cls
 
