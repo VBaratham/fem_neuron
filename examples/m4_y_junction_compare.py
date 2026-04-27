@@ -157,11 +157,9 @@ def run_fem(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5, probes_um=()):
         I_inj_nA=I_inj_nA,
         inj_position_um=(0.0, 0.0, 0.0),
         inj_radius_um=10.0,
-        # M3.5-grade mesh: pad=1000 µm, h_membrane=1.5 µm, h_outer=100 µm.
-        # Same settings that gave V_m gap ~5 mV / V_e ratio ~1.0 on a
-        # single straight cable through the branched mesher (case D in
-        # m4_v_m_diagnostic.py).
-        ecs_pad_um=1000.0,
+        # 2× M3.5-grade pad: pad=2000 µm to test whether even larger
+        # ECS box closes the residual Y-junction V_m gap.
+        ecs_pad_um=2000.0,
         graded_h_membrane_um=1.5,
         graded_h_outer_um=100.0,
         graded_grade_distance_um=300.0,
@@ -189,10 +187,10 @@ def main():
 
     # Probes for V_e LSA comparison: log-spaced perpendicular distances from
     # the parent cable midpoint (at z=100, perpendicular = +y direction).
-    # With pad=1000 µm, probes can range out to ~900 µm before bumping
+    # With pad=2000 µm, probes can range out to ~1800 µm before bumping
     # into the box wall.
     probes_um = tuple(
-        (0.0, float(r), 100.0) for r in np.geomspace(6.0, 900.0, 12)
+        (0.0, float(r), 100.0) for r in np.geomspace(6.0, 1800.0, 12)
     )
 
     print("Running NEURON ...")
