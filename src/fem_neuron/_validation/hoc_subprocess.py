@@ -191,6 +191,17 @@ def _parse_hoc(config: dict) -> dict:
     finally:
         os.chdir(cwd_before)
 
+    # Many M&S-style HOC files describe sections by `L = …; diam = …`
+    # plus topology and never call `pt3dadd` explicitly (e.g. M&S's
+    # `cells/lcAS3.hoc`, the L3-Aspiny). Our branched mesher needs
+    # pt3d. Asking NEURON to synthesize 3D coords from L + topology
+    # via `define_shape()` is the canonical fix — populates h.n3d
+    # with auto-placed points consistent with each section's L.
+    try:
+        h.define_shape()
+    except Exception:  # pragma: no cover - older NEURONs may name it differently
+        pass
+
     return _serialize_h(h)
 
 
