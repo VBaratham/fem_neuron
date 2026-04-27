@@ -230,6 +230,12 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    # Real-cell reconstructions (M&S j7 et al.) produce many cone
+    # primitives at branch points whose tips are arbitrarily close
+    # together. The default RandomFactor (1e-9) trips
+    # "Identical points in triangulation". Bumping it lets the
+    # 3D mesher perturb coincident vertices enough to triangulate.
+    gmsh.option.setNumber("Mesh.RandomFactor", 1e-5)
     try:
         gmsh.model.add("branched_cell")
 
