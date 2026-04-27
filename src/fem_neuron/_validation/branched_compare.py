@@ -120,32 +120,66 @@ class BranchedSimResult:
 
 def _locate_membrane_dofs_at_3d_points(
     function_space, problem, target_xyz_um: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Find one membrane DOF per target 3D position.
+):
+    """Find one membrane DOF per target 3D position. MPI-aware.
 
-    Searches the membrane facets' DOFs (in `function_space`) for the
-    nearest match. Returns (dof_indices, snapped_positions_um) so the
-    caller can verify what was actually sampled.
+    Returns (dof_indices, snapped_positions_um, owns_mask). Each rank
+    picks the closest LOCALLY-OWNED membrane DOF; MPI Allreduce(MIN)
+    on distance picks the global winner per target. `chosen_dofs[i]`
+    is meaningful only on the owning rank (`owns_mask[i] == True`);
+    other ranks have -1.
     """
     import dolfinx
+    from mpi4py import MPI
     fdim = problem.mesh.topology.dim - 1
     membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
     membrane_dofs = dolfinx.fem.locate_dofs_topological(
         function_space, fdim, membrane_facets
     )
+    n_local = function_space.dofmap.index_map.size_local
+    bs = function_space.dofmap.index_map_bs
+    owned_full_mask = membrane_dofs < (n_local * bs)
+    owned_mem_dofs = membrane_dofs[owned_full_mask]
     dof_coords_m = function_space.tabulate_dof_coordinates()
-    membrane_coords_m = dof_coords_m[membrane_dofs]
+    owned_coords_m = dof_coords_m[owned_mem_dofs]
 
     targets_m = target_xyz_um * 1e-6
     n = target_xyz_um.shape[0]
-    chosen_dofs = np.zeros(n, dtype=np.int32)
-    snapped_um = np.zeros((n, 3), dtype=np.float64)
-    for i in range(n):
-        d2 = np.sum((membrane_coords_m - targets_m[i]) ** 2, axis=1)
-        best = int(np.argmin(d2))
-        chosen_dofs[i] = int(membrane_dofs[best])
-        snapped_um[i] = membrane_coords_m[best] * 1e6
-    return chosen_dofs, snapped_um
+    comm = problem.mesh.comm
+    rank = comm.rank
+
+    local_d2 = np.full(n, np.inf, dtype=np.float64)
+    local_dof = np.full(n, -1, dtype=np.int64)
+    local_xyz = np.zeros((n, 3), dtype=np.float64)
+    if owned_coords_m.shape[0] > 0:
+        for i in range(n):
+            d2 = np.sum((owned_coords_m - targets_m[i]) ** 2, axis=1)
+            best = int(np.argmin(d2))
+            local_d2[i] = float(d2[best])
+            local_dof[i] = int(owned_mem_dofs[best])
+            local_xyz[i] = owned_coords_m[best]
+
+    global_min_d2 = np.empty(n, dtype=np.float64)
+    comm.Allreduce(local_d2, global_min_d2, op=MPI.MIN)
+    int_max = np.iinfo(np.int32).max
+    candidate_rank = np.where(
+        local_d2 <= global_min_d2 + 1e-30,
+        np.int32(rank),
+        np.int32(int_max),
+    )
+    winning_rank = np.empty(n, dtype=np.int32)
+    comm.Allreduce(candidate_rank, winning_rank, op=MPI.MIN)
+    owns_mask = (winning_rank == rank)
+
+    chosen_dofs = np.where(owns_mask, local_dof, -1).astype(np.int64)
+    # Snapped position: each rank reports its local choice; sum (with
+    # zeros from non-owners) gives the owning-rank's coords on every rank.
+    snapped_local = np.where(
+        owns_mask[:, None], local_xyz * 1e6, np.zeros_like(local_xyz),
+    )
+    snapped_um = np.empty_like(snapped_local)
+    comm.Allreduce(snapped_local, snapped_um, op=MPI.SUM)
+    return chosen_dofs, snapped_um, owns_mask
 
 
 def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
@@ -299,15 +333,16 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
             "non_zero_init_guess"
         ] = bool(scenario.ksp_nonzero_initial_guess)
 
-    # Snap V_m sample positions to nearest membrane DOFs
+    # Snap V_m sample positions to nearest membrane DOFs (MPI-aware).
     if scenario.sample_positions_um:
         sample_xyz = np.asarray(scenario.sample_positions_um, dtype=np.float64)
-        sample_dofs, snapped_um = _locate_membrane_dofs_at_3d_points(
+        sample_dofs, snapped_um, sample_owns_mask = _locate_membrane_dofs_at_3d_points(
             problem.phi_m_prev.function_space, problem, sample_xyz,
         )
     else:
         sample_dofs = np.zeros(0, dtype=np.int32)
         snapped_um = np.zeros((0, 3), dtype=np.float64)
+        sample_owns_mask = np.zeros(0, dtype=bool)
 
     # Optional V_e probe DOFs in the bulk ECS (excluding membrane DOFs).
     probe_dofs: np.ndarray | None = None
@@ -332,6 +367,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
         probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+        owns_mask=sample_owns_mask,
     )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder,
