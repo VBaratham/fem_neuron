@@ -70,6 +70,15 @@ class BranchedMeshSpec:
     # Off by default for backwards-compat; on noticeably improves the
     # FEM-vs-NEURON match in our M4 diagnostic.
     optimize_netgen: bool = False
+    # Per-section facet tags. When False (default): every membrane facet
+    # gets `TAG_MEMBRANE` (= 4), matching the cylinder mesher's
+    # convention — fine for uniform-mechanism cells. When True: each
+    # input section gets its own membrane tag `TAG_MEMBRANE_BASE + i`
+    # (i = 0, 1, …) — needed for per-section mechanism heterogeneity
+    # (M&S-style HOC where soma has hh+pas, dendrites have pas only).
+    # Membrane facets are classified to their source section by closest
+    # centerline (centroid → polyline distance).
+    per_section_tags: bool = False
 
     @property
     def cell_bbox_um(self) -> tuple[np.ndarray, np.ndarray]:
@@ -81,6 +90,25 @@ class BranchedMeshSpec:
         """
         all_pts = np.vstack([s.points_um for s in self.sections])
         return all_pts.min(axis=0), all_pts.max(axis=0)
+
+    @property
+    def membrane_tags(self) -> list[int]:
+        """The list of facet tags that constitute the cell membrane.
+
+        With `per_section_tags=False`: one bulk tag (`TAG_MEMBRANE`).
+        With `per_section_tags=True`: one tag per input section,
+        starting at `TAG_MEMBRANE_BASE` (= 100). Caller and mesher
+        share this convention so no return-value plumbing is needed.
+        """
+        if self.per_section_tags:
+            return [TAG_MEMBRANE_BASE + i for i in range(len(self.sections))]
+        return [TAG_MEMBRANE]
+
+
+# Per-section membrane tag base. Must avoid colliding with the existing
+# TAG_ICS / TAG_ECS / TAG_OUTER / TAG_MEMBRANE constants and any
+# TAG_INTERIOR helpers.
+TAG_MEMBRANE_BASE = 100
 
 
 def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
@@ -233,8 +261,23 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
 
         gmsh.model.addPhysicalGroup(3, [vol_ics], TAG_ICS)
         gmsh.model.addPhysicalGroup(3, [vol_ecs], TAG_ECS)
-        gmsh.model.addPhysicalGroup(2, mem_surfs, TAG_MEMBRANE)
         gmsh.model.addPhysicalGroup(2, outer_surfs, TAG_OUTER)
+        if spec.per_section_tags:
+            # Classify each membrane surface to its source section by
+            # bounding-box-centroid → closest-centerline distance, and
+            # emit one physical group per section. cgx's `gamma_tags`
+            # handles a list of facet markers as the membrane union, so
+            # no other code paths need to change.
+            buckets = _classify_surfaces_by_centerline(
+                gmsh.model, mem_surfs, spec.sections,
+            )
+            for i, surfs in enumerate(buckets):
+                if surfs:
+                    gmsh.model.addPhysicalGroup(
+                        2, surfs, TAG_MEMBRANE_BASE + i,
+                    )
+        else:
+            gmsh.model.addPhysicalGroup(2, mem_surfs, TAG_MEMBRANE)
 
         # Size field: graded by distance from membrane surfaces
         f_dist = gmsh.model.mesh.field.add("Distance")
@@ -263,3 +306,59 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         # Don't gmsh.finalize(); gmsh.clear() at the next call resets
         # state without the re-init flakiness we saw before.
         pass
+
+
+def _classify_surfaces_by_centerline(
+    gmsh_model, mem_surfs: list[int], sections: list,
+) -> list[list[int]]:
+    """Assign each membrane surface tag to its closest source section.
+
+    For each surface we approximate the centroid via its bounding-box
+    midpoint (gmsh OCC has no cheap exact-centroid query, and BB
+    midpoint is good enough for cylinders aligned with their
+    centerline). For each section we measure the closest distance from
+    that centroid to the section's polyline. The section that wins is
+    the one the surface belongs to.
+
+    Returns a list `buckets` where `buckets[i]` is the list of surface
+    tags assigned to section `i`. Branch-point surfaces (a small
+    fraction) get assigned somewhat arbitrarily to whichever section's
+    centerline is geometrically closest — biologically reasonable for
+    the bulk-membrane sections we care about.
+    """
+    buckets: list[list[int]] = [[] for _ in sections]
+    for surf_tag in mem_surfs:
+        bb = gmsh_model.getBoundingBox(2, surf_tag)
+        centroid = np.array([
+            (bb[0] + bb[3]) / 2,
+            (bb[1] + bb[4]) / 2,
+            (bb[2] + bb[5]) / 2,
+        ])
+        best_i, best_d = 0, float("inf")
+        for i, sec in enumerate(sections):
+            d = _distance_point_to_polyline(centroid, sec.points_um)
+            if d < best_d:
+                best_i, best_d = i, d
+        buckets[best_i].append(surf_tag)
+    return buckets
+
+
+def _distance_point_to_polyline(p: np.ndarray, polyline: np.ndarray) -> float:
+    """Min distance from `p` to a 3D polyline (sequence of pt3d points)."""
+    if polyline.shape[0] < 2:
+        return float(np.linalg.norm(p - polyline[0]))
+    min_d = float("inf")
+    for j in range(polyline.shape[0] - 1):
+        a, b = polyline[j], polyline[j + 1]
+        ab = b - a
+        ap = p - a
+        L2 = float(ab @ ab)
+        if L2 < 1e-12:
+            d = float(np.linalg.norm(ap))
+        else:
+            t = np.clip(float(ap @ ab) / L2, 0.0, 1.0)
+            closest = a + t * ab
+            d = float(np.linalg.norm(p - closest))
+        if d < min_d:
+            min_d = d
+    return min_d

@@ -147,6 +147,56 @@ def test_load_file_stdrun_is_noop(tmp_path: Path):
     assert len(h._sections) == 0
 
 
+def test_per_section_heterogeneous_mechs_dispatch(tmp_path: Path):
+    """Y-junction HOC where soma has hh and dendrites have pas only.
+
+    Verifies the shim detects the heterogeneity and builds a
+    per-section dispatch list with the correct IonicModel class for
+    each section. Doesn't run the FEM solve (slow); the dispatch
+    architecture is the load-bearing piece for M&S.
+    """
+    p = tmp_path / "hetero.hoc"
+    p.write_text(textwrap.dedent("""\
+        load_file("stdrun.hoc")
+        create soma, dend1, dend2
+        soma { L=20 diam=10 nseg=1 insert hh }
+        dend1 { L=200 diam=10 nseg=5 insert pas g_pas=0.0003 e_pas=-65 }
+        dend2 { L=200 diam=10 nseg=5 insert pas g_pas=0.0003 e_pas=-65 }
+        connect dend1(0), soma(1)
+        connect dend2(0), soma(1)
+    """))
+
+    _reset_shim()
+    from fem_neuron import h
+    h.load_file(p)
+
+    # Heterogeneity: soma has hh, dends have pas — should not be uniform.
+    by_name = {s.name: s for s in h._sections}
+    assert by_name["soma"]._mechanisms == {"hh"}
+    assert by_name["dend1"]._mechanisms == {"pas"}
+    assert by_name["dend2"]._mechanisms == {"pas"}
+
+    # Build the per-section dispatch list — what `_continuerun_branched`
+    # would do.
+    from fem_neuron._h import _build_multi_mech_class_list
+    from fem_neuron.mechanisms.passive import PassiveLeak
+    from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+
+    soma_models = _build_multi_mech_class_list(by_name["soma"], h._mech_registry)
+    assert len(soma_models) == 1
+    assert soma_models[0][0] is HodgkinHuxley
+
+    for dend_name in ("dend1", "dend2"):
+        dend_models = _build_multi_mech_class_list(
+            by_name[dend_name], h._mech_registry,
+        )
+        assert len(dend_models) == 1
+        assert dend_models[0][0] is PassiveLeak
+        # Per-section pas params honoured
+        assert dend_models[0][1]["g_leak"] == pytest.approx(3.0)   # 0.0003 S/cm² → 3 S/m²
+        assert dend_models[0][1]["e_leak"] == pytest.approx(-0.065)  # -65 mV → -0.065 V
+
+
 def test_per_section_custom_mech_param_kwargs_filter(tmp_path: Path):
     """Verify `_build_multi_mech_class_list` plumbs per-section overrides
     into IonicModel constructor kwargs and filters out NMODL ASSIGNED /

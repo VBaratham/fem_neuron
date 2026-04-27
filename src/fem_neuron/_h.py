@@ -801,29 +801,45 @@ class _HFacade:
             BranchedScenario, run_fem_branched,
         )
 
-        # Homogeneity checks (stage 3a limitations)
+        # Stage-3a constraints (still): all sections must share diameter
+        # and biophysics passive defaults so the branched mesher can use
+        # one diameter per cylinder primitive. Per-section MECHANISM
+        # heterogeneity (different mech sets per section) IS now supported
+        # via per-section gamma_tags — that's the M6.5 path below.
         ref = self._sections[0]
         for s in self._sections[1:]:
             if not (
                 abs(s.diam - ref.diam) < 1e-9
                 and abs(s.Ra - ref.Ra) < 1e-9
                 and abs(s.cm - ref.cm) < 1e-9
-                and abs(s._pas_g - ref._pas_g) < 1e-9
-                and abs(s._pas_e - ref._pas_e) < 1e-9
-                and s._mechanisms == ref._mechanisms
             ):
                 raise NotImplementedError(
-                    "M4 stage 3a only supports same-diameter, same-mechanism, "
-                    "same-passive-params sections. Variable-diameter and "
-                    "per-section channel densities will land at stage 3b/3c."
+                    "Branched cells with variable diameter/Ra/cm across "
+                    "sections aren't supported yet — needs the M4.6 mesher "
+                    "extension. Per-section MECHANISMS are supported."
                 )
-        if len(ref._mechanisms) != 1:
-            raise NotImplementedError(
-                "Mixing pas + hh on the same cell or no mechanism at all "
-                "is not yet supported in branched topologies."
+
+        # Decide between legacy single-mech dispatch (one IonicModel for
+        # the whole membrane) and per-section dispatch (each section gets
+        # its own IonicModel, scoped to its gamma_tag). We use legacy
+        # whenever every section has the exact same mechanism set —
+        # that's still the cheaper code path because it doesn't require
+        # the mesher to emit per-section physical groups.
+        all_mech_sets = [s._mechanisms for s in self._sections]
+        all_uniform = all(s == ref._mechanisms for s in all_mech_sets)
+        per_section_mechanisms: tuple = ()
+        if all_uniform and len(ref._mechanisms) == 1:
+            mech_name = next(iter(ref._mechanisms))
+            mechanism = "passive" if mech_name == "pas" else (
+                "hh" if mech_name == "hh" else "custom"
             )
-        mech_name = next(iter(ref._mechanisms))
-        mechanism = "passive" if mech_name == "pas" else "hh"
+        else:
+            # Heterogeneous (or multi-mech-per-section) → per-section path.
+            mechanism = "custom"
+            per_section_mechanisms = tuple(
+                tuple(_build_multi_mech_class_list(s, self._mech_registry))
+                for s in self._sections
+            )
 
         # Build SectionPath list from shim sections' pt3d
         section_paths = []
@@ -859,6 +875,7 @@ class _HFacade:
             t_stop_ms=float(t_stop),
             dt_ms=self.dt,
             mechanism=mechanism,
+            per_section_mechanisms=per_section_mechanisms,
             I_inj_nA=clamp.amp if clamp else 0.0,
             inj_position_um=inj_xyz,
             inj_radius_um=max(2.0, ref.diam),

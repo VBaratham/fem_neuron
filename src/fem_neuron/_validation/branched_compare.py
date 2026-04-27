@@ -92,6 +92,15 @@ class BranchedScenario:
 
     direct_solver: bool = False
 
+    # Per-section mechanism specs. When non-empty, each entry is the
+    # list of (IonicModel-class, kwargs) tuples to instantiate for the
+    # i-th section in `sections`. The mesher emits per-section
+    # `gamma_tags` (one per `SectionPath`); each IonicModel is scoped
+    # to its section's tag via `tags=(<that_tag>,)`. When empty (the
+    # default), the legacy single-mechanism path is taken — every
+    # mech applies to every section's membrane uniformly.
+    per_section_mechanisms: tuple[tuple[tuple[type, dict], ...], ...] = ()
+
     @property
     def g_leak_S_per_m2(self) -> float:
         return 1.0 / self.Rm_ohm_cm2 * 1e4
@@ -205,6 +214,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     )
 
     # Build the mesh
+    use_per_section_tags = bool(scenario.per_section_mechanisms)
     mesh_spec = BranchedMeshSpec(
         sections=scenario.sections,
         ecs_pad_um=scenario.ecs_pad_um,
@@ -212,9 +222,11 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         h_outer_um=scenario.graded_h_outer_um,
         grade_distance_um=scenario.graded_grade_distance_um,
         optimize_netgen=scenario.optimize_netgen,
+        per_section_tags=use_per_section_tags,
     )
     mesh_stem = work_dir / "branched"
     mesh_path = cylinder_branched_to_xdmf(mesh_spec, mesh_stem)
+    membrane_tags = mesh_spec.membrane_tags
 
     dt_s = scenario.dt_ms * 1e-3
     n_steps = int(round(scenario.t_stop_ms / scenario.dt_ms))
@@ -247,11 +259,11 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         "mesh_file": str(mesh_path),
         "cell_tag_file": str(mesh_path),
         "facet_tag_file": str(mesh_path),
-        "tags": {"intra": [1], "extra": 2, "membrane": [4], "boundary": [3]},
+        "tags": {"intra": [1], "extra": 2, "membrane": list(membrane_tags), "boundary": [3]},
         "ics_tags": [1],
         "ecs_tags": [2],
         "boundary_tags": [3],
-        "membrane_tags": [4],
+        "membrane_tags": list(membrane_tags),
         "mesh_conversion_factor": 1e-6,
         "initial_conditions": {
             "phi_m": scenario.v_init_V,
@@ -311,7 +323,17 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
                 flush=True,
             )
 
-    if scenario.mechanism == "passive":
+    if scenario.per_section_mechanisms:
+        # Per-section dispatch — one IonicModel instance per (section,
+        # mech), scoped to the section's gamma_tag.
+        from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
+        models = []
+        for sec_idx, mech_specs in enumerate(scenario.per_section_mechanisms):
+            tag = TAG_MEMBRANE_BASE + sec_idx
+            for cls, kwargs in mech_specs:
+                kwargs = {**kwargs, "tags": (tag,)}
+                models.append(cls(problem, **kwargs))
+    elif scenario.mechanism == "passive":
         leak = PassiveLeak(
             problem,
             g_leak=scenario.g_leak_S_per_m2,
@@ -324,6 +346,8 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         hh = HodgkinHuxley(problem, use_Rush_Larsen=True, time_steps_ODE=25)
         models = [hh]
     problem.init_ionic_models(models)
+    if any(hasattr(m, "update_gating_variables") for m in models):
+        problem.gating_variables = True
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
     if scenario.ksp_rtol is not None:
