@@ -4,7 +4,7 @@ Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuro
 Suffix:    hh
 STATE:     m, h, n
 Ions:      na, k
-Generated: 2026-04-27 16:18:38 UTC
+Generated: 2026-04-27 21:52:43 UTC
 
 Re-generate with::
 
@@ -107,11 +107,17 @@ class HhGenerated(IonicModel):
         return self.zero
 
     def update_gating_variables(self):
-        """Vectorized Rush-Larsen substep using post-Sympy DERIVATIVE."""
+        """Vectorized Rush-Larsen / forward-Euler substep using post-Sympy DERIVATIVE."""
         p = self.problem
         v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)
-        celsius = self.celsius
         dt = self._dt_ode_ms
+        celsius = self.celsius
+        ek = getattr(p, '_ek', 0.0)
+        ena = getattr(p, '_ena', 0.0)
+        gkbar = self.gkbar
+        gnabar = self.gnabar
+        ik = getattr(p, '_ik', 0.0)
+        ina = getattr(p, '_ina', 0.0)
         rates_out = rates(v, celsius)
         hinf = rates_out['hinf']
         htau = rates_out['htau']
@@ -130,3 +136,7 @@ class HhGenerated(IonicModel):
                 loc_m[:] = m
                 loc_h[:] = h
                 loc_n[:] = n
+        gna = gnabar*m*m*m*h
+        ina = gna*(v-ena); p._ina = ina
+        gk = gkbar*n*n*n*n
+        ik = gk*(v-ek); p._ik = ik

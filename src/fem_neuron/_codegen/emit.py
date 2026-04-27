@@ -345,18 +345,29 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
         "        dt = self._dt_ode_ms",
     ]
 
-    # Add `<param> = self.<param>` lines for any PARAMETER referenced
-    # in the body, plus `<name> = p._<name>` for ion-shared variables
-    # (NMODL ASSIGNED block / USEION READ targets like cai, ica, eca).
-    # Identifying these here keeps the body translator simple — it
-    # emits bare names; the function-scope plumbing makes them
-    # resolvable. `celsius` is also a NEURON GLOBAL; we always pull it
-    # if referenced, even when not in spec.parameters.
-    body_lines_raw = translate_block(spec.derivative_body_ast)
-    plumbing_lines = _free_var_plumbing_lines(spec, body_lines_raw)
-    lines.extend(plumbing_lines)
+    # Translate the DERIVATIVE body and (if present) any BREAKPOINT
+    # assignments that compute ion-shared currents. The BREAKPOINT
+    # contributions go in post_loop_lines so they pick up the just-
+    # updated STATE values and propagate to `p._ica` etc. for
+    # cross-mech communication (cad reads p._ica written by ca, kca
+    # reads p._cai written by cad, …).
+    deriv_lines = translate_block(spec.derivative_body_ast)
+    breakpoint_post_lines = _breakpoint_lines_for_post_loop(spec)
 
-    deriv_lines = body_lines_raw
+    # Pre-expand procedure calls (e.g. `rates(cai)` →
+    # `rates(cai, Ra, Rb, …)` per `_proc_extra_args`) so the
+    # free-var detection below sees ALL the names that will appear in
+    # the final code. Without this, kwargs added at call-site rewrite
+    # time (Ra, Rb, etc.) would be missed and end up undefined at
+    # runtime.
+    body_for_freevars = _expand_proc_calls_in_lines(
+        deriv_lines + breakpoint_post_lines, spec,
+    )
+
+    # Add `<param> = self.<param>` lines for any PARAMETER referenced
+    # in the body, plus `<name> = p._<name>` for ion-shared variables.
+    plumbing_lines = _free_var_plumbing_lines(spec, body_for_freevars)
+    lines.extend(plumbing_lines)
 
     # Split into three buckets, preserving source order within each:
     #   - pre-loop: doesn't reference any STATE → setup that only depends on
@@ -378,6 +389,10 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
             post_loop_lines.append(ln)
         else:
             setup_lines.append(ln)
+    # BREAKPOINT-derived ion-current assignments always run after the
+    # substep loop (they reference the updated STATE values and use
+    # things like `g_X = gbar * m^3 * h`).
+    post_loop_lines.extend(breakpoint_post_lines)
 
     # Setup: e.g. `rates(v)` → call our procedure helper, capture its return dict.
     for ln in setup_lines:
@@ -424,6 +439,28 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
     return "\n".join(lines)
 
 
+def _expand_proc_calls_in_lines(lines: list[str], spec: MechSpec) -> list[str]:
+    """Pre-expand bare procedure calls into the final form they'll take
+    (call + capture + unpack), so free-variable detection sees the full
+    set of identifiers — including the extra free-var kwargs that the
+    procedure-call rewriter adds at emit time.
+    """
+    out: list[str] = []
+    for ln in lines:
+        proc_name, args_text = _split_call(ln)
+        if proc_name and any(p.name == proc_name for p in spec.procedures):
+            extra = _proc_extra_args(spec, proc_name)
+            full_args = args_text
+            if extra:
+                full_args = f"{args_text}, " + ", ".join(extra) if args_text else ", ".join(extra)
+            out.append(f"__{proc_name}_out = {proc_name}({full_args})")
+            for output_name in _proc_output_names(spec, proc_name):
+                out.append(f"{output_name} = __{proc_name}_out['{output_name}']")
+        else:
+            out.append(ln)
+    return out
+
+
 def _line_references_states(line: str, state_names: set[str]) -> bool:
     """True if `line`'s text contains a STATE-variable name as a token."""
     import re as _re_local
@@ -431,6 +468,74 @@ def _line_references_states(line: str, state_names: set[str]) -> bool:
         if _re_local.search(rf"\b{_re_local.escape(s)}\b", line):
             return True
     return False
+
+
+def _breakpoint_lines_for_post_loop(spec: MechSpec) -> list[str]:
+    """Pull BREAKPOINT assignments that compute ion-shared currents.
+
+    M&S's `ca.mod` BREAKPOINT body (post-Sympy):
+
+        LOCAL g_ca_0
+        CONDUCTANCE g_ca_0 USEION ca
+        g_ca_0 = gca                              # Sympy bookkeeping
+        gca = tadj*gbar*m*m*h                     # actual conductance
+        ica = (1e-4) * gca * (v - eca)            # ion current — what we want
+
+    We do a backward dataflow walk from the ion-shared writes
+    (e.g. `ica = …`), keeping only the lines that transitively
+    contribute to those writes. The Sympy CONDUCTANCE bookkeeping
+    falls away naturally because `g_ca_0` isn't referenced by any
+    ion-shared write. Forward source order is preserved within
+    the kept lines, so a downstream line uses the value computed
+    by the upstream line in the same iteration.
+    """
+    if spec.breakpoint_body_ast is None:
+        return []
+    raw = translate_block(spec.breakpoint_body_ast)
+    state_names = set(spec.states)
+    deriv_assigned = (
+        _collect_assigned_names(spec.derivative_body_ast)
+        if spec.derivative_body_ast is not None else set()
+    )
+    ion_shared = _ion_shared_names(spec)
+
+    # Filter out structurally-uninteresting lines (translator already
+    # drops most LOCAL / CONDUCTANCE / SOLVE lines, but be defensive).
+    candidate: list[str] = []
+    for ln in raw:
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            continue
+        target = _assignment_target(ln)
+        # Lines that re-assign a STATE — the substep loop already
+        # updated those. The DERIVATIVE-side computation always wins.
+        if target in state_names or target in deriv_assigned:
+            continue
+        candidate.append(ln)
+
+    # Backward dataflow: seed `needed` with the ion-shared writes,
+    # then walk lines in reverse and keep any line whose LHS is in
+    # `needed`, expanding `needed` with RHS identifiers as we go.
+    needed: set[str] = set()
+    for ln in candidate:
+        target = _assignment_target(ln)
+        if target in ion_shared:
+            needed.add(target)
+    if not needed:
+        return []  # no ion-shared writes — nothing to extract.
+
+    import re as _re_local
+    rev_keep: list[str] = []
+    for ln in reversed(candidate):
+        target = _assignment_target(ln)
+        if target not in needed:
+            continue
+        rev_keep.append(ln)
+        # Pull all identifier names from the line into needed (lhs
+        # already there; rhs identifiers become required).
+        for tok in _re_local.findall(r"\b[A-Za-z_]\w*\b", ln):
+            if tok != target:
+                needed.add(tok)
+    return list(reversed(rev_keep))
 
 
 # -----------------------------------------------------------------------------
@@ -585,31 +690,43 @@ def _free_var_plumbing_lines(spec: MechSpec, body_lines: list[str]) -> list[str]
 
     Returns a list of `        <name> = <source>` lines (each prefixed
     with the function-body indent of 8 spaces). Routes:
-      - PARAMETERs (incl. `celsius`) → `self.<name>`
+      - Ion-shared NMODL vars (`ica`, `cai`, `eca`, `ek`, `ena`, …) →
+        `getattr(p, '_<name>', 0.0)`. Takes precedence over PARAMETER
+        even if the .mod file declared the same name there (NMODL
+        allows that — `cai (mM)` in PARAMETER is just declaring units;
+        the live value comes from the ion).
       - `FARADAY` (NMODL UNITS constant) → `96485.0` (C/mol)
-      - Ion-shared NMODL vars (`ica`, `cai`, etc.) → `p._<name>`
-        (read from problem; the writer mech will set this)
-    Anything not matched is left as a bare reference — it'll AttributeError
-    at runtime, signaling a real codegen gap.
+      - PARAMETERs (incl. `celsius`) → `self.<name>`. Skips a few
+        NEURON-system names (`v`, `t`, `dt`) that the surrounding
+        emitter already binds to the right thing (membrane voltage,
+        sim time, ODE substep dt).
+    Anything not matched is left as a bare reference — it'll
+    AttributeError at runtime, signaling a real codegen gap.
     """
     declared = set()  # nothing declared yet at function start
     free = _free_variables(body_lines, declared=declared)
     param_names = {p.name for p in spec.parameters}
     ion_shared = _ion_shared_names(spec)
 
+    # NEURON-system names that the surrounding emitter has already set
+    # (or that have special meaning we don't want PARAMETER to override).
+    nrn_system_names = {"v", "t", "dt"}
+
     out: list[str] = []
     for name in sorted(free):
-        if name in param_names:
+        if name in nrn_system_names:
+            continue  # surrounding scope already binds it
+        if name in ion_shared:
+            # Ion-shared takes precedence over PARAMETER even if the
+            # .mod file declares both (NMODL-isms — see `cai (mM)`
+            # in M&S kca.mod's PARAMETER block).
+            out.append(f"        {name} = getattr(p, '_{name}', 0.0)")
+        elif name in param_names:
             out.append(f"        {name} = self.{name}")
         elif name == "celsius":
             out.append(f"        {name} = self.{name}")
         elif name == "FARADAY":
             out.append(f"        {name} = 96485.0  # C/mol")
-        elif name in ion_shared:
-            # Default to 0.0 so the body doesn't AttributeError before
-            # the writing mech has populated `_<name>`. Once the writer
-            # mech runs, `p._<name>` will be the up-to-date value.
-            out.append(f"        {name} = getattr(p, '_{name}', 0.0)")
     return out
 
 
