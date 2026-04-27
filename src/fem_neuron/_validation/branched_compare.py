@@ -1,0 +1,264 @@
+"""Validation harness for branched cells (M4 stage 3a).
+
+Mirrors `cylinder_compare.run_fem` but for a `BranchedScenario` that
+specifies arbitrary 3D-positioned cylinder sections. We build a graded
+gmsh mesh via `mesh.branched.cylinder_branched_to_xdmf`, then run cgx
+KNP-EMI on it.
+
+Position bookkeeping:
+  - V_m sample positions are given as 3D points in µm (matching the
+    section pt3d frame). Each lookup finds the nearest membrane DOF.
+  - IClamp injection point is given as a 3D position; the injection
+    region is the set of ICS cells whose centroid lies within
+    `inj_radius_um` of that point.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class BranchedScenario:
+    """Scenario for a branched cell built from explicit pt3d polylines.
+
+    All sections must share `diameter_um` (M4 stage 3a). Variable
+    diameter is on the M4 stage 3b roadmap.
+    """
+    sections: list                   # list[SectionPath] from mesh.branched
+    Ra_ohm_cm: float = 100.0
+    Rm_ohm_cm2: float = 10_000.0
+    Cm_uF_cm2: float = 1.0
+    e_leak_mV: float = -70.0
+    v_init_mV: float = -70.0
+    t_stop_ms: float = 30.0
+    dt_ms: float = 0.5
+    mechanism: str = "passive"
+
+    # IClamp: location in 3D µm (one of the section pt3d points typically)
+    # and the radius of the injection region in µm. Cells whose centroid
+    # lies within `inj_radius_um` of `inj_position_um` get the source.
+    I_inj_nA: float = 0.0
+    inj_position_um: tuple[float, float, float] | None = None
+    inj_radius_um: float = 5.0
+
+    # V_m sampling: 3D positions to record V_m at (each must be on or
+    # near a membrane facet — we snap to the nearest membrane DOF).
+    sample_positions_um: tuple[tuple[float, float, float], ...] = ()
+
+    # Mesh sizing (graded gmsh)
+    ecs_pad_um: float = 200.0
+    graded_h_membrane_um: float = 1.5
+    graded_h_outer_um: float = 80.0
+    graded_grade_distance_um: float | None = None
+
+    direct_solver: bool = False
+
+    @property
+    def g_leak_S_per_m2(self) -> float:
+        return 1.0 / self.Rm_ohm_cm2 * 1e4
+
+    @property
+    def C_M_F_per_m2(self) -> float:
+        return self.Cm_uF_cm2 * 1e-2
+
+    @property
+    def e_leak_V(self) -> float:
+        return self.e_leak_mV * 1e-3
+
+    @property
+    def v_init_V(self) -> float:
+        return self.v_init_mV * 1e-3
+
+
+@dataclass
+class BranchedSimResult:
+    label: str
+    t_s: np.ndarray                  # (n_t,)
+    sample_positions_um: np.ndarray  # (n_samples, 3) — actual snapped positions
+    V_m_xt_V: np.ndarray             # (n_samples, n_t) in volts
+    extra: dict = field(default_factory=dict)
+
+
+def _locate_membrane_dofs_at_3d_points(
+    function_space, problem, target_xyz_um: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find one membrane DOF per target 3D position.
+
+    Searches the membrane facets' DOFs (in `function_space`) for the
+    nearest match. Returns (dof_indices, snapped_positions_um) so the
+    caller can verify what was actually sampled.
+    """
+    import dolfinx
+    fdim = problem.mesh.topology.dim - 1
+    membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
+    membrane_dofs = dolfinx.fem.locate_dofs_topological(
+        function_space, fdim, membrane_facets
+    )
+    dof_coords_m = function_space.tabulate_dof_coordinates()
+    membrane_coords_m = dof_coords_m[membrane_dofs]
+
+    targets_m = target_xyz_um * 1e-6
+    n = target_xyz_um.shape[0]
+    chosen_dofs = np.zeros(n, dtype=np.int32)
+    snapped_um = np.zeros((n, 3), dtype=np.float64)
+    for i in range(n):
+        d2 = np.sum((membrane_coords_m - targets_m[i]) ** 2, axis=1)
+        best = int(np.argmin(d2))
+        chosen_dofs[i] = int(membrane_dofs[best])
+        snapped_um[i] = membrane_coords_m[best] * 1e6
+    return chosen_dofs, snapped_um
+
+
+def run_fem_branched(scenario: BranchedScenario, work_dir: Path) -> BranchedSimResult:
+    """Run a branched-cell KNP-EMI FEM simulation. Returns V_m at the
+    requested 3D sample positions over time.
+    """
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    import yaml
+    import dolfinx
+
+    from fem_neuron.mesh.branched import BranchedMeshSpec, cylinder_branched_to_xdmf
+    from fem_neuron.mechanisms import (
+        PassiveLeak,
+        apply_intracellular_current_injection,
+    )
+    from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
+
+    from fem_neuron._validation.cylinder_compare import (
+        _PhiMRecorder, _RecordingSolverKNPEMI,
+    )
+
+    # Build the mesh
+    mesh_spec = BranchedMeshSpec(
+        sections=scenario.sections,
+        ecs_pad_um=scenario.ecs_pad_um,
+        h_membrane_um=scenario.graded_h_membrane_um,
+        h_outer_um=scenario.graded_h_outer_um,
+        grade_distance_um=scenario.graded_grade_distance_um,
+    )
+    mesh_stem = work_dir / "branched"
+    mesh_path = cylinder_branched_to_xdmf(mesh_spec, mesh_stem)
+
+    dt_s = scenario.dt_ms * 1e-3
+    n_steps = int(round(scenario.t_stop_ms / scenario.dt_ms))
+
+    cfg = {
+        "problem_type": "KNP-EMI",
+        "dt": dt_s,
+        "time_steps": n_steps,
+        "physical_constants": {"T": 300, "F": 96485, "R": 8.314},
+        "C_M": scenario.C_M_F_per_m2,
+        "dirichlet_bcs": True,
+        "input_dir": "",
+        "output_dir": str(work_dir / "out") + "/",
+        "mesh_file": str(mesh_path),
+        "cell_tag_file": str(mesh_path),
+        "facet_tag_file": str(mesh_path),
+        "tags": {"intra": [1], "extra": 2, "membrane": [4], "boundary": [3]},
+        "ics_tags": [1],
+        "ecs_tags": [2],
+        "boundary_tags": [3],
+        "membrane_tags": [4],
+        "mesh_conversion_factor": 1e-6,
+        "initial_conditions": {
+            "phi_m": scenario.v_init_V,
+            "Na_i": 12.0, "Na_e": 140.0,
+            "K_i": 130.0, "K_e": 4.0,
+            "Cl_i": 5.0, "Cl_e": 134.0,
+            "n": 0.276, "m": 0.0379, "h": 0.688,
+        },
+        "stimulus": {
+            "conductance": {"g_syn_bar": 0.0},
+            "a_syn": 1.0, "T_stim": 1.0, "scale": False,
+        },
+        "solver": {
+            "direct": scenario.direct_solver,
+            "output": {
+                "save_xdmf": False, "save_cpoints": False,
+                "save_pngs": False, "save_dat": False,
+            },
+        },
+    }
+    cfg_path = work_dir / "scenario.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg))
+
+    problem = ProblemKNPEMI(config_file=str(cfg_path))
+    if scenario.mechanism == "passive":
+        problem.g_Na_leak.value = 0.0
+        problem.g_K_leak.value = 0.0
+        problem.g_Cl_leak.value = 0.0
+    elif scenario.mechanism == "hh":
+        pass
+    else:
+        raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
+    problem.set_initial_conditions()
+
+    # IClamp: cells whose centroid is within inj_radius of the injection point
+    if scenario.I_inj_nA != 0.0 and scenario.inj_position_um is not None:
+        inj_xyz_m = np.asarray(scenario.inj_position_um, dtype=np.float64) * 1e-6
+        inj_r_m2 = (scenario.inj_radius_um * 1e-6) ** 2
+
+        def predicate(coords):
+            d2 = (
+                (coords[0] - inj_xyz_m[0]) ** 2
+                + (coords[1] - inj_xyz_m[1]) ** 2
+                + (coords[2] - inj_xyz_m[2]) ** 2
+            )
+            return d2 <= inj_r_m2
+
+        diag = apply_intracellular_current_injection(
+            problem, region_predicate=predicate, I_inj_nA=scenario.I_inj_nA,
+        )
+        print(
+            f"[branched IClamp] {diag['n_cells']} ICS cells, "
+            f"V={diag['volume_m3']*1e18:.1f} µm³, f_phi_i={diag['f_phi_i_value']:.3e}"
+        )
+
+    if scenario.mechanism == "passive":
+        leak = PassiveLeak(
+            problem,
+            g_leak=scenario.g_leak_S_per_m2,
+            e_leak=scenario.e_leak_V,
+            ion_name="Cl",
+        )
+        models = [leak]
+    elif scenario.mechanism == "hh":
+        from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+        hh = HodgkinHuxley(problem, use_Rush_Larsen=True, time_steps_ODE=25)
+        models = [hh]
+    problem.init_ionic_models(models)
+    problem.setup_variational_form()
+    problem.solver_config["view_ksp"] = False
+
+    # Snap V_m sample positions to nearest membrane DOFs
+    if scenario.sample_positions_um:
+        sample_xyz = np.asarray(scenario.sample_positions_um, dtype=np.float64)
+        sample_dofs, snapped_um = _locate_membrane_dofs_at_3d_points(
+            problem.phi_m_prev.function_space, problem, sample_xyz,
+        )
+    else:
+        sample_dofs = np.zeros(0, dtype=np.int32)
+        snapped_um = np.zeros((0, 3), dtype=np.float64)
+
+    recorder = _PhiMRecorder(problem, sample_dofs, n_steps)
+    solver = _RecordingSolverKNPEMI(
+        problem, solver_config=problem.solver_config, recorder=recorder,
+    )
+    solver.solve()
+
+    return BranchedSimResult(
+        label="FEM_branched",
+        t_s=recorder.t_s.copy(),
+        sample_positions_um=snapped_um,
+        V_m_xt_V=recorder.v_m_xt_V.copy(),
+        extra={
+            "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
+            "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+        },
+    )

@@ -235,6 +235,10 @@ class _Section:
         # Topology (set by Section.connect; root section has parent_section=None)
         self._parent_section: _Section | None = None
         self._parent_x: float = 1.0
+        # 3D geometry (M4 stage 3 — set by h.pt3dadd / h.pt3dclear).
+        # Each entry is (x, y, z, diam) in µm. If empty, the section is
+        # treated as a 1D cable with implicit geometry (sec.L, sec.diam).
+        self._pt3d: list[tuple[float, float, float, float]] = []
 
     def insert(self, mech_name: str):
         if mech_name not in ("pas", "hh"):
@@ -390,6 +394,45 @@ class _HFacade:
                 f"h.load_file({path!r}) — only 'stdrun.hoc' is recognized as a no-op in M2. "
                 f"Real HOC interpretation is far out of scope."
             )
+
+    # --- 3D geometry (M4 stage 3) ---
+
+    def pt3dclear(self, *, sec: _Section):
+        """Clear the section's 3D point list.
+
+        NEURON form: `h.pt3dclear(sec=sec)`.
+        """
+        if not isinstance(sec, _Section):
+            raise TypeError(f"sec= must be a Section; got {type(sec).__name__}")
+        sec._pt3d.clear()
+
+    def pt3dadd(self, x: float, y: float, z: float, diam: float, *, sec: _Section):
+        """Append a (x, y, z, diam) point to the section's 3D path.
+
+        NEURON form: `h.pt3dadd(x, y, z, d, sec=sec)`. All in µm. Used by
+        Import3d_*, by SWC loaders, and by hand-built models that need
+        explicit 3D placement (e.g., for branched morphologies in M4
+        stage 3+).
+        """
+        if not isinstance(sec, _Section):
+            raise TypeError(f"sec= must be a Section; got {type(sec).__name__}")
+        sec._pt3d.append((float(x), float(y), float(z), float(diam)))
+
+    def n3d(self, *, sec: _Section) -> int:
+        """Number of pt3d points on a section."""
+        return len(sec._pt3d)
+
+    def x3d(self, i: int, *, sec: _Section) -> float:
+        return sec._pt3d[int(i)][0]
+
+    def y3d(self, i: int, *, sec: _Section) -> float:
+        return sec._pt3d[int(i)][1]
+
+    def z3d(self, i: int, *, sec: _Section) -> float:
+        return sec._pt3d[int(i)][2]
+
+    def diam3d(self, i: int, *, sec: _Section) -> float:
+        return sec._pt3d[int(i)][3]
 
     # --- simulation control ---
 
