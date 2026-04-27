@@ -113,11 +113,15 @@ class CylinderScenario:
     # forever (passive only), or reassemble it every N steps.
     reuse_lhs_matrix: bool = False
     reassemble_lhs_every: int = 1
-    # KSP convergence tolerance. cgx default 1e-8 is unnecessarily
-    # tight for our use case — V_m differences below ~1e-3 mV are
-    # floating-point noise. 1e-6 typically saves 4-6 GMRES iters per
-    # step. Set to None to use cgx's default.
+    # KSP convergence tolerance. cgx default 1e-8 is the floor for
+    # KNP-EMI; do not relax (V_m = phi_i - phi_e differences swamp
+    # loose absolute residuals). Field exposed for non-KNP-EMI use.
     ksp_rtol: float | None = None
+    # KSP warm-start. cgx's default is True (each step's solve uses
+    # the previous step's solution as initial guess). Setting False
+    # disables it — useful for measuring how much warm-start helps,
+    # not as a perf default. Default None = cgx's default.
+    ksp_nonzero_initial_guess: bool | None = None
 
     # --- derived helpers ---
     @property
@@ -343,6 +347,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = (
             float(scenario.ksp_rtol)
         )
+    if scenario.ksp_nonzero_initial_guess is not None:
+        problem.solver_config.setdefault("ksp_settings", {})[
+            "non_zero_init_guess"
+        ] = bool(scenario.ksp_nonzero_initial_guess)
 
     # Locate sample DOFs on the membrane closest to each (radius, 0, z_target).
     # sample_x_um is in cable coordinates [0, L_um] (NEURON convention: 0 = sec(0)),
