@@ -4,7 +4,7 @@ Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuro
 Suffix:    hh
 STATE:     m, h, n
 Ions:      na, k
-Generated: 2026-04-27 08:46:49 UTC
+Generated: 2026-04-27 16:18:38 UTC
 
 Re-generate with::
 

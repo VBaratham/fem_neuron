@@ -58,9 +58,20 @@ def translate_expression(nmodl_src: str) -> str:
     """Translate one NMODL expression text to a Python expression text.
 
     Pure string-level rewrite: NMODL ^ → Python **, builtin math fn names
-    prefixed with `np.`. User-defined identifiers are untouched.
+    prefixed with `np.`, NMODL unit annotations like `10 (degC)` stripped
+    (NMODL allows `<number> (unit)` to assert dimensions; in Python land
+    this would parse as a function call). User-defined identifiers are
+    untouched.
     """
     s = nmodl_src.strip()
+    # Strip NMODL unit annotations: `<number><opt-space>(<unit>)` → number.
+    # Lookbehind ensures we only strip after numeric literals (so we don't
+    # eat real function calls like `exp(v)` or `vtrap(x, y)`).
+    s = re.sub(
+        r"(?<![\w.])(\d+(?:\.\d+)?(?:[eE]-?\d+)?)\s*\(([A-Za-z][A-Za-z/0-9]*)\)",
+        r"\1",
+        s,
+    )
     # ^ is exponentiation in NMODL, XOR in Python — must rewrite first
     # (before we touch math-fn identifier substitution, which also runs
     # against the raw string).

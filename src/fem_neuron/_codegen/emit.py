@@ -103,7 +103,7 @@ def _emit_helpers(spec: MechSpec) -> str:
         parts.append(_emit_function(fn))
 
     for proc in spec.procedures:
-        parts.append(_emit_procedure(proc))
+        parts.append(_emit_procedure(proc, spec))
 
     return "\n\n".join(parts) if parts else "# (no FUNCTION / PROCEDURE helpers)"
 
@@ -118,27 +118,43 @@ def _emit_function(fn: Function) -> str:
     return f'def {fn.name}({args}):\n    """Translated NMODL FUNCTION {fn.name}."""\n{body}'
 
 
-def _emit_procedure(proc: Procedure) -> str:
+def _emit_procedure(proc: Procedure, spec: MechSpec | None = None) -> str:
     """An NMODL PROCEDURE — emit as a module-level helper returning a dict.
 
     Detects LOCAL-declared variables vs. globally assigned variables
     inside the procedure body. The latter become entries of the
     returned dict, mirroring NMODL semantics where PROCEDURE writes
     propagate to ASSIGNED variables visible from the caller.
+
+    When `spec` is given, also rewrites bare cross-procedure call sites
+    to plumb extra free-variable args through (e.g. `rates(v)` inside
+    `trates`'s body becomes `rates(v, Ra, Rb, …)` so the called
+    procedure's signature matches up).
     """
     locals_set = _collect_local_names(proc.body_ast)
     assigned = _collect_assigned_names(proc.body_ast)
-    outputs = sorted(name for name in assigned if name not in locals_set)
 
     body_lines = translate_block(proc.body_ast)
+    if spec is not None:
+        body_lines = _rewrite_cross_procedure_calls(body_lines, spec, self_name=proc.name)
     if not body_lines:
         body_lines = ["pass"]
     body = "\n".join(f"    {ln}" for ln in body_lines)
 
+    # Outputs include both AST-level assigned names AND names synthesized
+    # by the cross-procedure rewrite (so trates' return forwards rates'
+    # outputs). Internal capture vars (prefixed with `__`) are excluded.
+    rewrite_assigned = _assigned_from_lines(body_lines)
+    outputs = sorted(
+        name for name in (assigned | rewrite_assigned)
+        if name not in locals_set and not name.startswith("__")
+    )
+
     # Free variables — NMODL GLOBALs (e.g. celsius) referenced but not
     # declared LOCAL or assigned. They become extra explicit args; the
     # caller passes them from instance state.
-    free_vars = _free_variables(body_lines, declared=locals_set | assigned | set(proc.args))
+    declared = locals_set | assigned | rewrite_assigned | set(proc.args)
+    free_vars = _free_variables(body_lines, declared=declared)
     full_args = proc.args + sorted(free_vars)
     args = ", ".join(full_args)
 
@@ -194,13 +210,21 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
 
 
 def _emit_init_signature(spec: MechSpec) -> str:
+    """Build the generated `__init__` signature.
+
+    Avoids duplicate kwargs when a NMODL `PARAMETER` is named `celsius`
+    (some channels declare celsius as a PARAMETER themselves to expose
+    it as a per-instance override).
+    """
     parts = ["self", "problem", "*", "tags=None"]
+    declared_param_names = {p.name for p in spec.parameters}
     for p in spec.parameters:
         default = p.default if p.default is not None else 0.0
         parts.append(f"{p.name}={default}")
     if spec.nonspecific_currents:
         parts.append('nonspecific_carrier="Cl"')
-    parts.append("celsius=6.3")
+    if "celsius" not in declared_param_names:
+        parts.append("celsius=6.3")
     parts.append("time_steps_ODE=25")
     return ", ".join(parts)
 
@@ -219,7 +243,9 @@ def _emit_init_body(spec: MechSpec) -> str:
             )
     if spec.nonspecific_currents:
         lines.append("self.nonspecific_carrier = nonspecific_carrier")
-    lines.append("self.celsius = float(celsius)")
+    declared_param_names = {p.name for p in spec.parameters}
+    if "celsius" not in declared_param_names:
+        lines.append("self.celsius = float(celsius)")
     lines.append("self.time_steps_ODE = int(time_steps_ODE)")
     lines.append("self._dt_ode_s = problem.dt.value / self.time_steps_ODE")
     lines.append("self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms")
@@ -478,24 +504,165 @@ def _states_in_gating(spec: MechSpec, gating_expr: str) -> list[str]:
 
 def _proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
     """Output names for the named procedure (sorted; matches what the
-    generated procedure helper returns)."""
-    proc = next((p for p in spec.procedures if p.name == proc_name), None)
-    if proc is None:
-        return []
-    locals_set = _collect_local_names(proc.body_ast)
-    assigned = _collect_assigned_names(proc.body_ast)
-    return sorted(name for name in assigned if name not in locals_set)
+    generated procedure helper returns).
 
-
-def _proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
-    """Free-variable args for the named procedure (sorted, matches signature)."""
+    Includes names synthesized by the cross-procedure-call rewrite
+    (e.g. trates calls rates → trates re-exports rates' outputs).
+    """
     proc = next((p for p in spec.procedures if p.name == proc_name), None)
     if proc is None:
         return []
     locals_set = _collect_local_names(proc.body_ast)
     assigned = _collect_assigned_names(proc.body_ast)
     body_lines = translate_block(proc.body_ast)
-    return sorted(_free_variables(body_lines, declared=locals_set | assigned | set(proc.args)))
+    body_lines = _rewrite_cross_procedure_calls(
+        body_lines, spec, self_name=proc_name, _raw_lookup=True,
+    )
+    rewrite_assigned = _assigned_from_lines(body_lines)
+    return sorted(
+        name for name in (assigned | rewrite_assigned)
+        if name not in locals_set and not name.startswith("__")
+    )
+
+
+def _assigned_from_lines(body_lines: list[str]) -> set[str]:
+    """Extract LHS names from `<name> = …` lines (synthesized assigns
+    that the AST scan in `_collect_assigned_names` doesn't see)."""
+    out: set[str] = set()
+    for ln in body_lines:
+        m = re.match(r"^\s*([A-Za-z_][A-Za-z_0-9]*)\s*=\s*", ln)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def _proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
+    """Free-variable args for the named procedure (sorted, matches signature).
+
+    Mirrors the logic in `_emit_procedure` so callers (DERIVATIVE /
+    INITIAL emitters) match the procedure's actual signature, including
+    args that get added because the procedure body calls another
+    procedure (cross-procedure rewrite).
+
+    `_raw_lookup=True` is used internally by the rewrite to break the
+    recursion that would otherwise occur (rewrite of A consults B's
+    extras, B's extras post-rewrite consult A's extras, …).
+    """
+    proc = next((p for p in spec.procedures if p.name == proc_name), None)
+    if proc is None:
+        return []
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    body_lines = translate_block(proc.body_ast)
+    body_lines = _rewrite_cross_procedure_calls(
+        body_lines, spec, self_name=proc_name, _raw_lookup=True,
+    )
+    rewrite_assigned = _assigned_from_lines(body_lines)
+    declared = locals_set | assigned | rewrite_assigned | set(proc.args)
+    return sorted(_free_variables(body_lines, declared=declared))
+
+
+def _raw_proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
+    """Free-variable args from a procedure's RAW (pre-rewrite) body.
+
+    Used inside `_rewrite_cross_procedure_calls` to avoid recursion
+    when the rewrite itself queries what extras a called procedure
+    needs. Misses transitive cross-procedure args (procedure A calls
+    B which calls C — A's call to B will pass B's raw extras, not B's
+    post-rewrite extras). For the channels we care about (M&S et al.)
+    procedures are typically called once-deep, so this is fine.
+    """
+    proc = next((p for p in spec.procedures if p.name == proc_name), None)
+    if proc is None:
+        return []
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    body_lines = translate_block(proc.body_ast)
+    declared = locals_set | assigned | set(proc.args)
+    return sorted(_free_variables(body_lines, declared=declared))
+
+
+def _raw_proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
+    """Outputs from a procedure's RAW (pre-rewrite) body. See
+    `_raw_proc_extra_args` for the rationale on the raw vs post-rewrite
+    distinction."""
+    proc = next((p for p in spec.procedures if p.name == proc_name), None)
+    if proc is None:
+        return []
+    locals_set = _collect_local_names(proc.body_ast)
+    assigned = _collect_assigned_names(proc.body_ast)
+    return sorted(
+        name for name in assigned
+        if name not in locals_set and not name.startswith("__")
+    )
+
+
+def _rewrite_cross_procedure_calls(
+    body_lines: list[str], spec: MechSpec, *, self_name: str,
+    _raw_lookup: bool = False,
+) -> list[str]:
+    """Rewrite bare cross-procedure call statements to plumb extra args
+    AND capture+unpack the called procedure's return dict.
+
+    NMODL PROCEDUREs communicate via shared ASSIGNED variables — when
+    proc A calls proc B, B's writes to ASSIGNED vars are visible to A's
+    caller. In our Python emission, procedures return dicts. So when A
+    has a bare `B(args)` call, we expand it to::
+
+        __B_out = B(args, <extra-free-vars>)
+        out_var_1 = __B_out['out_var_1']
+        out_var_2 = __B_out['out_var_2']
+        …
+
+    so that A's body now assigns out_var_*, and A's own free-var detector
+    picks them up as ASSIGNED. A's return dict will then forward those
+    values to A's caller, mirroring NMODL's transitive ASSIGNED semantics.
+
+    Only bare-statement calls are rewritten (the call must be the entire
+    line, possibly with leading whitespace). Calls embedded in larger
+    expressions are left alone — they'd need a different rewrite shape.
+    """
+    out = []
+    proc_info: dict[str, tuple[list[str], list[str]]] = {}
+    extra_fn = _raw_proc_extra_args if _raw_lookup else _proc_extra_args
+    output_fn = _raw_proc_output_names if _raw_lookup else _proc_output_names
+    for p in spec.procedures:
+        if p.name == self_name:
+            continue
+        proc_info[p.name] = (
+            extra_fn(spec, p.name),
+            output_fn(spec, p.name),
+        )
+    for line in body_lines:
+        replaced = False
+        for pn, (extra, outputs) in proc_info.items():
+            pattern = re.compile(
+                rf"^(?P<indent>\s*){re.escape(pn)}\s*\((?P<inner>[^()]*)\)\s*$"
+            )
+            m = pattern.match(line)
+            if not m:
+                continue
+            indent = m.group("indent")
+            inner = m.group("inner").strip()
+            full_args = inner
+            if extra:
+                if inner:
+                    full_args = f"{inner}, {', '.join(extra)}"
+                else:
+                    full_args = ", ".join(extra)
+            out.append(f"{indent}__{pn}_out = {pn}({full_args})")
+            for o in outputs:
+                out.append(f"{indent}{o} = __{pn}_out['{o}']")
+            replaced = True
+            break
+        if not replaced:
+            out.append(line)
+    return out
+
+
+# `re` is imported lazily here to keep the top of the file lean; it's used
+# elsewhere via _re alias too. Keep this tied to the rewrite helper.
+import re
 
 
 # Names that should never be considered free variables (Python keywords,
