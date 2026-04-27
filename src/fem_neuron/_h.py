@@ -373,6 +373,10 @@ class _HFacade:
     def __init__(self):
         self.dt: float = 0.025          # ms
         self.t: float = 0.0             # ms
+        # NEURON's stdrun.hoc default; HOC ingest also picks up `tstop = …`
+        # statements from the loaded file.
+        self.tstop: float = 5.0         # ms
+        self.celsius: float = 6.3       # °C — NEURON default
         self._sections: list[_Section] = []
         self._iclamps: list[_IClamp] = []
         self._vectors: list[_Vector] = []
@@ -451,7 +455,10 @@ class _HFacade:
             self.dt = float(g["dt"])
         if g.get("v_init") is not None:
             self._v_init = float(g["v_init"])
-        # `celsius` and `tstop` aren't fields of our shim today; ignore.
+        if g.get("tstop") is not None:
+            self.tstop = float(g["tstop"])
+        if g.get("celsius") is not None:
+            self.celsius = float(g["celsius"])
 
         # Build sections in declaration order. Track name → section so we
         # can wire up `connect` afterwards.
@@ -585,12 +592,30 @@ class _HFacade:
 
     # --- simulation control ---
 
-    def finitialize(self, v_init: float):
-        """Set the initial membrane potential. Doesn't actually run anything;
-        the FEM problem is built lazily when `continuerun` is called.
+    def finitialize(self, v_init: float | None = None):
+        """Set the initial membrane potential. Doesn't actually run
+        anything; the FEM problem is built lazily when `continuerun` is
+        called.
+
+        NEURON's `h.finitialize()` defaults to `v_init` if no argument is
+        given. We mirror that.
         """
+        if v_init is None:
+            v_init = self._v_init if self._v_init is not None else -65.0
         self._v_init = float(v_init)
         self.t = 0.0
+
+    def run(self):
+        """NEURON's `h.run()` — full simulation start-to-tstop wrapper.
+
+        Equivalent of stdrun.hoc's `run()`: calls `finitialize()` (which
+        seeds membrane potential from `v_init` or the default −65 mV)
+        and then `continuerun(tstop)`. HOC scripts that drive their
+        simulation with `run()` (instead of `finitialize` + `continuerun`)
+        work without modification.
+        """
+        self.finitialize()
+        self.continuerun(self.tstop)
 
     def continuerun(self, t_stop: float):
         """Build the FEM scenario from collected state, run, and populate
