@@ -24,6 +24,7 @@ This is a research-quality replacement for V_e accuracy, not a production-speed 
 | M2: minimal `h` shim | ✅ done | `from fem_neuron import h` produces *exact* equivalence to the direct API (acceptance test: 0.0000 mV diff) |
 | M3: HH single compartment | ✅ done | Action potential peaks/AHP match NEURON to ~2-3 mV when reversal potentials are aligned |
 | M3.5: graded ECS mesh + V_e validation | ✅ done | gmsh-based graded mesh shipped (`fem_neuron.mesh.cylinder_graded`). With ecs_pad=1000 µm, LSA on NEURON i_mem and LSA on FEM i_mem agree within 5-7% across r=6 µm to 900 µm; FEM-direct V_e tracks LSA within ~20%. (Fixed three real bugs along the way: sample-position locator, cgx Dirichlet ECS-concentration pins, NEURON i_membrane unit confusion.) |
+| M4 stage 2: two-section straight cable | ✅ done | Linear chain of same-diameter sections through `Section.connect` composes into a single equivalent CylinderScenario; FEM result matches single-cable equivalent to <0.5 mV. Heterogeneous-diameter and branched topologies await M4 stage 3. |
 
 Currently supported NEURON-style API: single `h.Section()`, `pas` and `hh` mechanisms, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
 
