@@ -51,6 +51,22 @@ conda run -n fem_neuron-env pip install neuron pyyaml
 conda run -n fem_neuron-env pip install -e ".[dev]"
 ```
 
+### Optional: NMODL parser for M6+ (parsing custom `.mod` files)
+
+To run published NEURON models that ship custom `.mod` files (Mainen–Sejnowski, BBP cell library, etc.), we need an NMODL parser. **As of 2026-04, this is unresolved on macOS arm64 + Python 3.11.** Two upstream options were tried; both have install issues on this combination:
+
+- **BBP `nmodl`** (Apache 2.0, has Python AST API) — no PyPI/conda-forge wheel; source build of HEAD fails (bundled `fmt` library doesn't compile under Apple Clang); the latest stable tag (0.6) uses an older `scikit-build` that can't generate metadata under Python 3.11.
+- **Arbor's `modcc`** (BSD-3) — pip-installs cleanly, but is a CLI code-generator, not a Python AST library; we'd shell out and parse its output.
+
+**Path forward** (M6 implementation choice, not yet decided):
+1. Patch BBP nmodl's bundled `fmt` to a working version, ship the patch upstream or as a vendor copy. Probably 1–2 hours to debug.
+2. Hand-roll a Lark/PLY grammar for the NMODL subset we actually need (DERIVATIVE-with-cnexp + BREAKPOINT-with-conductance covers HH-style channels; KINETIC blocks needed for Ca buffering). ~3–5 days for v0.
+3. Use Arbor's `modcc` as a subprocess CLI; parse its emitted C++/JSON. Less elegant but unblocks M6 without fighting the BBP build.
+
+**Until M6 lands**: `from fem_neuron import h` works for the built-in mechanisms (`hh`, `pas`) and any model that doesn't need custom channels. M5 (Mainen–Sejnowski), M6.5 (HOC adoption), and M8 (BBP cell library) all need M6 first.
+
+A pre-built nmodl wheel can't easily be shipped: the build is platform/arch/Python-version-specific (arm64 Mac, Apple Clang, Python 3.11) — wouldn't be portable to anyone else's machine. If BBP publishes wheels for our env on PyPI, we'll switch to that.
+
 ## Hello world
 
 NEURON-style HH action potential, run on FEM:
