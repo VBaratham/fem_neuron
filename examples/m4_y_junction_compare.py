@@ -80,42 +80,37 @@ def build_neuron_y_junction():
 
 
 def run_neuron(t_stop_ms=50.0, dt_ms=0.5, I_inj_nA=0.5):
-    from neuron import h
-    secs = build_neuron_y_junction()
-    p, ch1, ch2 = secs["parent"], secs["ch1"], secs["ch2"]
+    """Wrapper around the NEURON-subprocess helper.
 
-    iclamp = h.IClamp(p(0.0))
-    iclamp.delay = 0.0; iclamp.dur = t_stop_ms; iclamp.amp = I_inj_nA
-
-    # V_m sample vectors at six positions
-    v_inj = h.Vector().record(p(0.0)._ref_v)
-    v_branch = h.Vector().record(p(1.0)._ref_v)
-    v_mid1 = h.Vector().record(ch1(0.5)._ref_v)
-    v_mid2 = h.Vector().record(ch2(0.5)._ref_v)
-    v_tip1 = h.Vector().record(ch1(1.0)._ref_v)
-    v_tip2 = h.Vector().record(ch2(1.0)._ref_v)
-    t_vec = h.Vector().record(h._ref_t)
-
-    # i_membrane recording for LSA
-    from fem_neuron._validation.line_source import (
-        record_neuron_segment_imem, finalize_neuron_recording,
+    Direct `from neuron import h` is forbidden inside processes
+    launched by mpiexec — NEURON's import inits its own MPI handle,
+    which deadlocks our FEM ranks. Going through a clean subprocess
+    means the driver is MPI-safe even though NEURON itself isn't.
+    """
+    from types import SimpleNamespace
+    from fem_neuron._validation.neuron_subprocess import (
+        run_neuron_y_junction_subprocess,
     )
-    imem_rec, imem_handles = record_neuron_segment_imem([p, ch1, ch2])
-
-    h.dt = dt_ms
-    h.finitialize(-70.0)
-    h.continuerun(t_stop_ms)
-
-    imem = finalize_neuron_recording(imem_rec, imem_handles, t_vec)
-
+    raw = run_neuron_y_junction_subprocess(
+        L_um=200.0, diam_um=4.0,
+        t_stop_ms=t_stop_ms, dt_ms=dt_ms, I_inj_nA=I_inj_nA,
+    )
+    # Repack the i_mem arrays into a namespace with the same attribute
+    # surface as a SegmentImemRecording (driver uses .p1_um/.p2_um/.t_ms/.imem_st).
+    imem = SimpleNamespace(
+        t_ms=raw["imem_t_ms"],
+        imem_st=raw["imem_st"],
+        p1_um=raw["imem_p1_um"],
+        p2_um=raw["imem_p2_um"],
+    )
     return {
-        "t_ms": np.asarray(t_vec.to_python()),
-        "v_inj":   np.asarray(v_inj.to_python()),
-        "v_branch":np.asarray(v_branch.to_python()),
-        "v_mid1":  np.asarray(v_mid1.to_python()),
-        "v_mid2":  np.asarray(v_mid2.to_python()),
-        "v_tip1":  np.asarray(v_tip1.to_python()),
-        "v_tip2":  np.asarray(v_tip2.to_python()),
+        "t_ms":    raw["t_ms"],
+        "v_inj":   raw["v_inj"],
+        "v_branch":raw["v_branch"],
+        "v_mid1":  raw["v_mid1"],
+        "v_mid2":  raw["v_mid2"],
+        "v_tip1":  raw["v_tip1"],
+        "v_tip2":  raw["v_tip2"],
         "imem": imem,
     }
 
