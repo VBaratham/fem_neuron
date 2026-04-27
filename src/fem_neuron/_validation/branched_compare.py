@@ -274,7 +274,6 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     }
     cfg_path = work_dir / "scenario.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg))
-
     problem = ProblemKNPEMI(config_file=str(cfg_path))
     problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
     problem._reassemble_lhs_every = max(1, int(scenario.reassemble_lhs_every))
@@ -304,10 +303,13 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         diag = apply_intracellular_current_injection(
             problem, region_predicate=predicate, I_inj_nA=scenario.I_inj_nA,
         )
-        print(
-            f"[branched IClamp] {diag['n_cells']} ICS cells, "
-            f"V={diag['volume_m3']*1e18:.1f} µm³, f_phi_i={diag['f_phi_i_value']:.3e}"
-        )
+        if problem.mesh.comm.rank == 0:
+            print(
+                f"[branched IClamp] {diag['n_cells']} ICS cells, "
+                f"V={diag['volume_m3']*1e18:.1f} µm³, "
+                f"f_phi_i={diag['f_phi_i_value']:.3e}",
+                flush=True,
+            )
 
     if scenario.mechanism == "passive":
         leak = PassiveLeak(
@@ -332,7 +334,6 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         problem.solver_config.setdefault("ksp_settings", {})[
             "non_zero_init_guess"
         ] = bool(scenario.ksp_nonzero_initial_guess)
-
     # Snap V_m sample positions to nearest membrane DOFs (MPI-aware).
     if scenario.sample_positions_um:
         sample_xyz = np.asarray(scenario.sample_positions_um, dtype=np.float64)
@@ -343,7 +344,6 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         sample_dofs = np.zeros(0, dtype=np.int32)
         snapped_um = np.zeros((0, 3), dtype=np.float64)
         sample_owns_mask = np.zeros(0, dtype=bool)
-
     # Optional V_e probe DOFs in the bulk ECS (excluding membrane DOFs).
     probe_dofs: np.ndarray | None = None
     probe_xyz_actual_um: np.ndarray | None = None
@@ -363,7 +363,6 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
             grid_um=slice_spec.get("grid_um", 2.0),
             slice_thickness_um=slice_spec.get("slice_thickness_um", 5.0),
         )
-
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
         probe_dofs=probe_dofs, slice_extractor=slice_extractor,
