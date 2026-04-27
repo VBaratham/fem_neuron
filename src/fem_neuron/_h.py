@@ -408,23 +408,21 @@ class _HFacade:
             raise RuntimeError("Call h.finitialize(v_init) before h.continuerun(t_stop).")
         if len(self._sections) == 0:
             raise RuntimeError("No Section created — call h.Section() first.")
+
         if len(self._sections) > 1:
-            # M4 stage 1: parsing + Section.connect() work, but the branched
-            # mesher isn't here yet. We simulate only the root section to
-            # exercise the API; full branched topology lands at M4 stage 3.
-            roots = [s for s in self._sections if s._parent_section is None]
-            if len(roots) != 1:
+            # M4 stage 2: a linear chain of same-diameter sections can be
+            # composed into a single equivalent cable. Branched topology
+            # (multiple children on one section, or differing diameters)
+            # still requires the M4 stage 3 mesher.
+            chain = _try_compose_linear_chain(self._sections)
+            if chain is None:
                 raise NotImplementedError(
-                    f"Multi-section topology with {len(roots)} roots is not yet "
-                    "supported (M4 stage 3+). Pass a single connected tree."
+                    "Multi-section topology beyond a same-diameter linear chain "
+                    "is not yet supported (M4 stage 3+ — branched mesher pending)."
                 )
-            print(
-                f"[fem_neuron h.continuerun] {len(self._sections)} sections present "
-                f"but only the root will be simulated (M4 mesh stage pending)."
-            )
-            sec = roots[0]
-        else:
-            sec = self._sections[0]
+            return self._continuerun_linear_chain(chain, t_stop)
+
+        sec = self._sections[0]
         if not sec._mechanisms:
             raise NotImplementedError(
                 "Insert at least one mechanism on your section before calling continuerun. "
@@ -518,6 +516,78 @@ class _HFacade:
 
         self.t = float(t_stop)
 
+    def _continuerun_linear_chain(self, chain: "LinearChain", t_stop: float):
+        """Run a linear chain of same-diameter sections by composing them
+        into a single equivalent CylinderScenario with combined length.
+
+        Section-local positions get mapped to combined-cable normalized
+        positions via the chain's `to_global_x_norm` method.
+        """
+        # Mechanism / mechanism params come from the chain (validated uniform)
+        mechanism = "passive" if chain.mechanism == "pas" else "hh"
+        Rm_ohm_cm2 = 1.0 / chain.pas_g if chain.pas_g > 0 else float("inf")
+
+        # IClamp aggregation
+        if len(self._iclamps) > 1:
+            raise NotImplementedError(
+                f"Only one IClamp per simulation is supported; got {len(self._iclamps)}."
+            )
+        iclamp = self._iclamps[0] if self._iclamps else None
+        inj_x_norm_combined = 0.0
+        inj_extent_norm = 1.0
+        if iclamp is not None:
+            inj_sec = iclamp._segment._section
+            inj_x_norm_combined = chain.to_global_x_norm(inj_sec, iclamp._segment.x)
+            # IClamp covers a single segment of nseg=N → fraction 1/N of THAT
+            # section, which is L_sec/(N * L_total) of the combined cable.
+            inj_extent_norm = inj_sec.L / (chain.L_total * max(1, int(inj_sec.nseg)))
+
+        # Sample positions: map each Vector(seg._ref_v) to combined coords
+        v_refs = [v._target for v in self._vectors if isinstance(v._target, _RefV)]
+        sample_x_combined = []
+        for r in v_refs:
+            sec = chain.section_by_id[r.section_id]
+            sample_x_combined.append(chain.to_global_x_norm(sec, r.x))
+        sample_x_norm = tuple(sample_x_combined) or (0.5,)
+
+        from fem_neuron._validation import CylinderScenario, run_fem
+        n_axial_override = max(4, int(round(chain.L_total / 5.0)))
+        scenario = CylinderScenario(
+            L_um=chain.L_total,
+            diam_um=chain.diam,
+            Ra_ohm_cm=chain.Ra,
+            Rm_ohm_cm2=Rm_ohm_cm2,
+            Cm_uF_cm2=chain.cm,
+            e_leak_mV=chain.pas_e,
+            v_init_mV=self._v_init,
+            t_stop_ms=float(t_stop),
+            dt_ms=self.dt,
+            sample_x_norm=sample_x_norm,
+            I_inj_nA=iclamp.amp if iclamp else 0.0,
+            inj_x_norm=inj_x_norm_combined,
+            inj_extent_norm=inj_extent_norm,
+            direct_solver=False,
+            mechanism=mechanism,
+            n_axial_override=n_axial_override,
+        )
+        with tempfile.TemporaryDirectory(prefix="fem_neuron_chain_") as tmp:
+            result = run_fem(scenario, work_dir=Path(tmp))
+
+        t_ms = result.t_s * 1e3
+        for vec in self._vectors:
+            if isinstance(vec._target, _RefT):
+                vec._data = list(t_ms)
+            elif isinstance(vec._target, _RefV):
+                idx = next(
+                    (i for i, r in enumerate(v_refs) if r is vec._target),
+                    None,
+                )
+                if idx is None:
+                    idx = int(min(range(len(sample_x_norm)),
+                                  key=lambda i: abs(sample_x_norm[i] - vec._target.x)))
+                vec._data = list(result.V_m_xt_V[idx, :] * 1e3)
+        self.t = float(t_stop)
+
     # --- everything else ---
 
     def __getattr__(self, name: str):
@@ -525,6 +595,123 @@ class _HFacade:
             f"fem_neuron.h.{name} is not yet implemented. "
             f"See PROJECT_PLAN.md for the planned API surface and milestones."
         )
+
+
+# =============================================================================
+# Multi-section composition (M4 stage 2)
+# =============================================================================
+
+
+from dataclasses import dataclass
+
+
+@dataclass
+class LinearChain:
+    """Result of composing a same-diameter linear chain of sections into a
+    single equivalent cable.
+
+    The chain is ordered root → leaf. Each section spans a contiguous slice
+    of the combined cable; `to_global_x_norm(sec, x)` maps a section-local
+    normalized x ∈ [0, 1] to the corresponding combined-cable x ∈ [0, 1].
+    """
+    sections: list                 # ordered root → leaf
+    section_by_id: dict            # id(sec) → sec
+    L_total: float                 # combined length (µm)
+    diam: float                    # uniform diameter
+    Ra: float
+    cm: float
+    pas_g: float
+    pas_e: float
+    mechanism: str                 # "pas" or "hh"
+    cum_offset: list               # cum_offset[i] = sum of L of sections [0..i-1]
+
+    def to_global_x_norm(self, sec, x_local: float) -> float:
+        """Map (section, x in [0,1]) to combined-cable x_norm in [0,1]."""
+        try:
+            i = self.sections.index(sec)
+        except ValueError:
+            raise ValueError(f"Section {sec.name!r} is not part of this chain.")
+        offset = self.cum_offset[i]
+        return (offset + x_local * sec.L) / self.L_total
+
+
+def _try_compose_linear_chain(sections: list) -> "LinearChain | None":
+    """Try to compose `sections` as a linear chain of same-diameter sections.
+
+    Returns a LinearChain on success, or None if the topology is not a
+    linear chain or the sections aren't homogeneous in diameter / params.
+
+    Linear chain criteria:
+      - exactly one root (parent is None)
+      - each non-root section is connected to its parent at parent_x = 1.0
+        (proximal-of-child to distal-of-parent — NEURON's standard
+        end-to-end attachment)
+      - each section has at most one child in `sections`
+    """
+    roots = [s for s in sections if s._parent_section is None]
+    if len(roots) != 1:
+        return None
+    # Build child map; reject if any section has >1 child within this set
+    children: dict = {id(s): [] for s in sections}
+    for s in sections:
+        if s._parent_section is not None:
+            if id(s._parent_section) not in children:
+                return None     # parent not in our section set
+            children[id(s._parent_section)].append(s)
+    for s, kids in zip(sections, [children[id(s)] for s in sections]):
+        if len(kids) > 1:
+            return None         # branch — not linear
+    # Walk the chain root → leaf
+    ordered = []
+    cur = roots[0]
+    while cur is not None:
+        ordered.append(cur)
+        kids = children[id(cur)]
+        if not kids:
+            break
+        nxt = kids[0]
+        if nxt._parent_x != 1.0:
+            return None  # non-end-to-end attachment — defer to stage 3
+        cur = nxt
+    if len(ordered) != len(sections):
+        return None  # disconnected sections
+
+    # Homogeneity checks (M4 stage 2 limitations)
+    ref = ordered[0]
+    for s in ordered[1:]:
+        if not (
+            abs(s.diam - ref.diam) < 1e-9
+            and abs(s.Ra - ref.Ra) < 1e-9
+            and abs(s.cm - ref.cm) < 1e-9
+            and abs(s._pas_g - ref._pas_g) < 1e-9
+            and abs(s._pas_e - ref._pas_e) < 1e-9
+            and s._mechanisms == ref._mechanisms
+        ):
+            return None  # heterogeneous chain — needs stage 3+
+
+    if len(ref._mechanisms) != 1:
+        return None  # multi-mechanism — defer
+    mechanism = next(iter(ref._mechanisms))
+    if mechanism not in ("pas", "hh"):
+        return None
+
+    L_total = sum(s.L for s in ordered)
+    cum_offset = [0.0]
+    for s in ordered[:-1]:
+        cum_offset.append(cum_offset[-1] + s.L)
+
+    return LinearChain(
+        sections=ordered,
+        section_by_id={id(s): s for s in ordered},
+        L_total=L_total,
+        diam=ref.diam,
+        Ra=ref.Ra,
+        cm=ref.cm,
+        pas_g=ref._pas_g,
+        pas_e=ref._pas_e,
+        mechanism=mechanism,
+        cum_offset=cum_offset,
+    )
 
 
 h = _HFacade()
