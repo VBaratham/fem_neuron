@@ -264,16 +264,23 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         if not cyl_tags:
             raise ValueError("No primitives generated — every section had zero length?")
 
-        # Fuse into a single ICS solid (removes internal cap interfaces).
+        # Fuse cylinder/cone primitives into one or more ICS solids. For
+        # well-connected morphologies (everything physically overlaps)
+        # we get a single fused solid. Real reconstructions (M&S j7 et
+        # al.) often have geometric gaps where sections nominally
+        # `connect` topologically but don't physically overlap, so
+        # `fuse()` leaves multiple disconnected components — we treat
+        # them all as ICS sub-volumes.
         if len(cyl_tags) == 1:
-            ics_tag = cyl_tags[0]
+            ics_tags_pre_frag = [cyl_tags[0]]
         else:
             fused, _map = gmsh.model.occ.fuse(
                 [(3, cyl_tags[0])],
                 [(3, t) for t in cyl_tags[1:]],
             )
-            assert len(fused) == 1, f"Expected single fused solid, got {fused}"
-            ics_tag = fused[0][1]
+            ics_tags_pre_frag = [t for dim, t in fused if dim == 3]
+            if not ics_tags_pre_frag:
+                raise RuntimeError(f"gmsh.fuse produced no 3D output: {fused}")
 
         # Outer box
         Bx_lo, By_lo, Bz_lo = box_min
@@ -283,32 +290,40 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             float(Bx_hi - Bx_lo), float(By_hi - By_lo), float(Bz_hi - Bz_lo),
         )
 
-        # Fragment to get ICS + ECS as separate volumes sharing the
-        # membrane surface as a shared interface.
-        frags, _ = gmsh.model.occ.fragment([(3, box_tag)], [(3, ics_tag)])
+        # Fragment box vs ICS volumes — produces ICS sub-solids + the
+        # ECS outside.
+        frags, _ = gmsh.model.occ.fragment(
+            [(3, box_tag)],
+            [(3, t) for t in ics_tags_pre_frag],
+        )
         gmsh.model.occ.synchronize()
 
-        # Identify ICS (smaller volume) vs ECS (larger volume)
-        vol_ics = vol_ecs = None
-        masses = {}
+        # All 3D outputs after fragment are either ICS components or the
+        # single ECS. The ECS is the LARGEST by mass (it surrounds the
+        # whole cell); everything else is part of ICS.
+        masses: dict[int, float] = {}
         for dim, tag in frags:
             if dim != 3:
                 continue
             masses[tag] = gmsh.model.occ.getMass(3, tag)
+        if not masses:
+            raise RuntimeError("Fragment produced no 3D volumes.")
         sorted_tags = sorted(masses, key=masses.get)
-        vol_ics = sorted_tags[0]
         vol_ecs = sorted_tags[-1]
-        if vol_ics == vol_ecs:
-            raise RuntimeError(f"Failed to identify ICS/ECS among volumes {masses}")
+        ics_vols = [t for t in sorted_tags if t != vol_ecs]
+        if not ics_vols:
+            raise RuntimeError(f"No ICS volumes after fragment; masses={masses}")
 
-        # Surfaces shared between ICS and ECS = membrane.
-        # Surfaces only on ECS (not on ICS) = outer wall.
-        ics_surfs = set(s for _, s in gmsh.model.getBoundary([(3, vol_ics)], oriented=False))
+        # Membrane = surfaces shared between any ICS and ECS.
+        # Outer wall = surfaces only on ECS.
         ecs_surfs = set(s for _, s in gmsh.model.getBoundary([(3, vol_ecs)], oriented=False))
+        ics_surfs: set[int] = set()
+        for ic in ics_vols:
+            ics_surfs |= set(s for _, s in gmsh.model.getBoundary([(3, ic)], oriented=False))
         mem_surfs = sorted(ics_surfs & ecs_surfs)
         outer_surfs = sorted(ecs_surfs - ics_surfs)
 
-        gmsh.model.addPhysicalGroup(3, [vol_ics], TAG_ICS)
+        gmsh.model.addPhysicalGroup(3, ics_vols, TAG_ICS)
         gmsh.model.addPhysicalGroup(3, [vol_ecs], TAG_ECS)
         gmsh.model.addPhysicalGroup(2, outer_surfs, TAG_OUTER)
         if spec.per_section_tags:

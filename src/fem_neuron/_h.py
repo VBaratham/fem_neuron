@@ -836,21 +836,30 @@ class _HFacade:
             BranchedScenario, run_fem_branched,
         )
 
-        # Branched cells need uniform Ra and cm across sections (the FEM
-        # solver uses single Ra/cm constants). Diameter MAY vary across
-        # sections AND within a section (tapered) — the mesher emits
-        # cones for tapered segments via the per-pt3d-diameter path.
+        # Branched cells: cgx's FEM solver uses single Ra and cm
+        # constants (they appear in the bilinear form as
+        # `1/Ra * grad(phi_i)·grad(vphi_i)` and `cm * dphi_m/dt`).
+        # Per-section variation (e.g. M&S's myelinated axon has lower
+        # cm) would need cgx to take them as Functions instead of
+        # Constants — non-trivial refactor of vendored cgx. For now:
+        # use the first section's values uniformly and warn loudly if
+        # other sections disagree. Diameter variation IS supported via
+        # cones in the mesher.
         ref = self._sections[0]
-        for s in self._sections[1:]:
-            if not (
-                abs(s.Ra - ref.Ra) < 1e-9
-                and abs(s.cm - ref.cm) < 1e-9
-            ):
-                raise NotImplementedError(
-                    "Branched cells with variable Ra/cm across sections "
-                    "aren't supported yet (FEM solver assumes single "
-                    "constants). Variable diameter IS supported."
-                )
+        ra_outliers = [s.name for s in self._sections[1:] if abs(s.Ra - ref.Ra) > 1e-9]
+        cm_outliers = [s.name for s in self._sections[1:] if abs(s.cm - ref.cm) > 1e-9]
+        if ra_outliers or cm_outliers:
+            import warnings
+            warnings.warn(
+                f"Per-section Ra/cm variation: {len(ra_outliers)} "
+                f"sections with non-default Ra, {len(cm_outliers)} with "
+                f"non-default cm. FEM solver uses {ref.name!r}'s values "
+                f"(Ra={ref.Ra} Ω·cm, cm={ref.cm} µF/cm²) for the whole "
+                f"cell. M&S myelin / per-section biophysics is "
+                f"approximated; faithful per-section Ra/cm needs cgx "
+                f"refactor (not yet implemented).",
+                stacklevel=2,
+            )
 
         # Decide between legacy single-mech dispatch (one IonicModel for
         # the whole membrane) and per-section dispatch (each section gets
