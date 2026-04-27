@@ -41,19 +41,57 @@ from fem_neuron.mesh.cylinder import (
 @dataclass(frozen=True)
 class SectionPath:
     """A single section's geometry: a polyline of (x, y, z) points (in µm)
-    plus a single diameter (µm).
+    plus per-point diameters (µm).
 
-    For M4 stage 3a all sections must share the same diameter (the mesher
-    assumes uniform cylinders). Variable-radius support comes later.
+    NEURON's `pt3dadd(x, y, z, diam)` supports a different diameter at each
+    point along a section (tapered sections — M&S's hillock/iseg, dendrite
+    tips narrowing toward leaves, etc.). When `diameters_um` has more than
+    one unique value, the mesher emits `addCone` primitives between
+    adjacent pt3d points instead of `addCylinder`. Uniform diameter
+    sections still go through the cylinder path.
+
+    The legacy `diameter_um` (singleton) keyword is accepted for
+    back-compat: it's converted to a uniform per-point array.
     """
     points_um: np.ndarray            # shape (n, 3) — pt3d coordinates in µm
-    diameter_um: float
+    diameter_um: float | None = None
+    diameters_um: np.ndarray | None = None  # shape (n,) — per-point diameters
 
     def __post_init__(self):
         if self.points_um.shape[0] < 2:
             raise ValueError("SectionPath needs at least 2 points (start, end).")
-        if self.diameter_um <= 0:
-            raise ValueError("SectionPath diameter must be positive.")
+        # Resolve the diameter representation: prefer per-point if given,
+        # else broadcast singleton.
+        if self.diameters_um is not None:
+            d = np.asarray(self.diameters_um, dtype=np.float64)
+            if d.shape != (self.points_um.shape[0],):
+                raise ValueError(
+                    f"diameters_um shape {d.shape} doesn't match "
+                    f"points_um (need length {self.points_um.shape[0]})"
+                )
+            if (d <= 0).any():
+                raise ValueError("All per-point diameters must be positive.")
+            object.__setattr__(self, "diameters_um", d)
+        elif self.diameter_um is not None:
+            if self.diameter_um <= 0:
+                raise ValueError("SectionPath diameter must be positive.")
+            d = np.full(self.points_um.shape[0], float(self.diameter_um))
+            object.__setattr__(self, "diameters_um", d)
+        else:
+            raise ValueError(
+                "SectionPath needs either `diameter_um` or `diameters_um`."
+            )
+
+    @property
+    def is_tapered(self) -> bool:
+        """True if any consecutive pair of pt3d points have different diameters."""
+        d = self.diameters_um
+        return bool(np.any(np.abs(np.diff(d)) > 1e-9))
+
+    @property
+    def max_diameter_um(self) -> float:
+        """Largest diameter across all pt3d points (used for ECS box padding)."""
+        return float(np.max(self.diameters_um))
 
 
 @dataclass(frozen=True)
@@ -126,7 +164,7 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
 
     # Outer box: bound the cell + pad
     cell_min, cell_max = spec.cell_bbox_um
-    max_diam = max(s.diameter_um for s in spec.sections)
+    max_diam = max(s.max_diameter_um for s in spec.sections)
     pad = spec.ecs_pad_um
     box_min = cell_min - pad - max_diam / 2
     box_max = cell_max + pad + max_diam / 2
@@ -195,25 +233,36 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     try:
         gmsh.model.add("branched_cell")
 
-        # Build cylinders for each section's polyline
+        # Build per-segment primitives — cylinders where adjacent pt3d
+        # diameters match (uniform), cones where they differ (tapered).
+        # M&S 1996 cells need cones for hillock/iseg and dendrite tips.
         cyl_tags: list[int] = []
         for sec_path in spec.sections:
-            r = sec_path.diameter_um / 2.0
             pts = sec_path.points_um
+            diams = sec_path.diameters_um
             for i in range(pts.shape[0] - 1):
                 p0, p1 = pts[i], pts[i + 1]
+                d0, d1 = diams[i], diams[i + 1]
                 dx, dy, dz = p1 - p0
                 if dx == 0 and dy == 0 and dz == 0:
                     continue   # zero-length segment, skip
-                tag = gmsh.model.occ.addCylinder(
-                    float(p0[0]), float(p0[1]), float(p0[2]),
-                    float(dx), float(dy), float(dz),
-                    r,
-                )
+                if abs(d0 - d1) < 1e-9:
+                    tag = gmsh.model.occ.addCylinder(
+                        float(p0[0]), float(p0[1]), float(p0[2]),
+                        float(dx), float(dy), float(dz),
+                        float(d0) / 2.0,
+                    )
+                else:
+                    tag = gmsh.model.occ.addCone(
+                        float(p0[0]), float(p0[1]), float(p0[2]),
+                        float(dx), float(dy), float(dz),
+                        float(d0) / 2.0,  # r0 (start radius)
+                        float(d1) / 2.0,  # r1 (end radius)
+                    )
                 cyl_tags.append(tag)
 
         if not cyl_tags:
-            raise ValueError("No cylinders generated — every section had zero length?")
+            raise ValueError("No primitives generated — every section had zero length?")
 
         # Fuse into a single ICS solid (removes internal cap interfaces).
         if len(cyl_tags) == 1:

@@ -811,22 +811,20 @@ class _HFacade:
             BranchedScenario, run_fem_branched,
         )
 
-        # Stage-3a constraints (still): all sections must share diameter
-        # and biophysics passive defaults so the branched mesher can use
-        # one diameter per cylinder primitive. Per-section MECHANISM
-        # heterogeneity (different mech sets per section) IS now supported
-        # via per-section gamma_tags — that's the M6.5 path below.
+        # Branched cells need uniform Ra and cm across sections (the FEM
+        # solver uses single Ra/cm constants). Diameter MAY vary across
+        # sections AND within a section (tapered) — the mesher emits
+        # cones for tapered segments via the per-pt3d-diameter path.
         ref = self._sections[0]
         for s in self._sections[1:]:
             if not (
-                abs(s.diam - ref.diam) < 1e-9
-                and abs(s.Ra - ref.Ra) < 1e-9
+                abs(s.Ra - ref.Ra) < 1e-9
                 and abs(s.cm - ref.cm) < 1e-9
             ):
                 raise NotImplementedError(
-                    "Branched cells with variable diameter/Ra/cm across "
-                    "sections aren't supported yet — needs the M4.6 mesher "
-                    "extension. Per-section MECHANISMS are supported."
+                    "Branched cells with variable Ra/cm across sections "
+                    "aren't supported yet (FEM solver assumes single "
+                    "constants). Variable diameter IS supported."
                 )
 
         # Decide between legacy single-mech dispatch (one IonicModel for
@@ -851,11 +849,20 @@ class _HFacade:
                 for s in self._sections
             )
 
-        # Build SectionPath list from shim sections' pt3d
+        # Build SectionPath list from shim sections' pt3d. Each pt3d
+        # entry is (x, y, z, diam) — pull both polyline coords AND
+        # per-point diameters so tapered sections produce cones in the
+        # mesher (M&S hillock/iseg, dendrite tips, etc.).
         section_paths = []
         for s in self._sections:
             pts = np.asarray([(p[0], p[1], p[2]) for p in s._pt3d], dtype=np.float64)
-            section_paths.append(SectionPath(points_um=pts, diameter_um=ref.diam))
+            diams = np.asarray([p[3] for p in s._pt3d], dtype=np.float64)
+            # Sections without explicit pt3d diameters fall back to
+            # `sec.diam` for all points (matches NEURON's behavior when
+            # pt3dadd wasn't called).
+            if (diams <= 0).any() or len(diams) == 0:
+                diams = np.full(len(pts), float(s.diam))
+            section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
         # IClamp position: use the 3D coord of the section's chosen x
         if len(self._iclamps) > 1:

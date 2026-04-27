@@ -60,6 +60,62 @@ def test_membrane_tags_per_section():
     ]
 
 
+def test_section_path_legacy_uniform_diameter():
+    """Backwards-compat: `SectionPath(diameter_um=10.0)` still works and
+    broadcasts to a uniform per-point diameter array."""
+    from fem_neuron.mesh.branched import SectionPath
+
+    pts = np.array([[0, 0, 0], [0, 0, 50]], dtype=float)
+    sec = SectionPath(points_um=pts, diameter_um=8.0)
+    assert sec.diameters_um.tolist() == [8.0, 8.0]
+    assert not sec.is_tapered
+    assert sec.max_diameter_um == 8.0
+
+
+def test_section_path_per_point_diameters():
+    """Per-point diameters work and `is_tapered` flips when they differ."""
+    from fem_neuron.mesh.branched import SectionPath
+
+    pts = np.array([[0, 0, 0], [0, 0, 100]], dtype=float)
+    sec = SectionPath(points_um=pts, diameters_um=np.array([20.0, 5.0]))
+    assert sec.diameters_um.tolist() == [20.0, 5.0]
+    assert sec.is_tapered
+    assert sec.max_diameter_um == 20.0
+
+
+def test_section_path_rejects_bad_inputs():
+    """Length-mismatched diameters / negative diameters / no diameter should
+    all raise ValueError."""
+    from fem_neuron.mesh.branched import SectionPath
+
+    pts = np.array([[0, 0, 0], [0, 0, 50]], dtype=float)
+    with pytest.raises(ValueError, match="diameters_um shape"):
+        SectionPath(points_um=pts, diameters_um=np.array([10.0, 5.0, 2.0]))
+    with pytest.raises(ValueError, match="must be positive"):
+        SectionPath(points_um=pts, diameters_um=np.array([10.0, -1.0]))
+    with pytest.raises(ValueError, match="needs either"):
+        SectionPath(points_um=pts)
+
+
+def test_tapered_section_meshes_without_error(tmp_path: Path):
+    """Build a single-section spec with a tapered diameter and confirm the
+    mesher generates a mesh (uses `addCone` internally instead of
+    `addCylinder`)."""
+    from fem_neuron.mesh.branched import (
+        BranchedMeshSpec, SectionPath, cylinder_branched_to_xdmf,
+    )
+
+    pts = np.array([[0, 0, 0], [0, 0, 100]], dtype=float)
+    sec = SectionPath(points_um=pts, diameters_um=np.array([20.0, 5.0]))  # tapered
+    spec = BranchedMeshSpec(
+        sections=[sec], ecs_pad_um=30.0,
+        h_membrane_um=4.0, h_outer_um=15.0,
+    )
+    mesh_stem = tmp_path / "tapered"
+    mesh_path = cylinder_branched_to_xdmf(spec, mesh_stem)
+    assert mesh_path.exists()
+
+
 def test_mesher_emits_per_section_tags():
     """Build a 2-section branched mesh with `per_section_tags=True` and
     verify the resulting facet markers include per-section membrane
