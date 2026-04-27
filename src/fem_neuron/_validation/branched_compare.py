@@ -74,6 +74,10 @@ class BranchedScenario:
     # not the LHS, so this is safe for HH if concentrations are stable.
     # Set to 0 to use cgx's default (every step).
     reassemble_lhs_every: int = 1
+    # KSP relative tolerance. cgx default 1e-8; 1e-6 typically halves
+    # the iteration count with no measurable V_m impact. Set to None
+    # to use cgx's default.
+    ksp_rtol: float | None = None
 
     # Outer-wall BC mode. "dirichlet" = full Dirichlet on phi_e and (by
     # default) ion concentrations at the wall — concentrations pin is the
@@ -283,6 +287,10 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     problem.init_ionic_models(models)
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
+    if scenario.ksp_rtol is not None:
+        problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = (
+            float(scenario.ksp_rtol)
+        )
 
     # Snap V_m sample positions to nearest membrane DOFs
     if scenario.sample_positions_um:

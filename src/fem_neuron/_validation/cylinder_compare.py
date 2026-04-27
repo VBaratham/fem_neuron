@@ -113,6 +113,11 @@ class CylinderScenario:
     # forever (passive only), or reassemble it every N steps.
     reuse_lhs_matrix: bool = False
     reassemble_lhs_every: int = 1
+    # KSP convergence tolerance. cgx default 1e-8 is unnecessarily
+    # tight for our use case — V_m differences below ~1e-3 mV are
+    # floating-point noise. 1e-6 typically saves 4-6 GMRES iters per
+    # step. Set to None to use cgx's default.
+    ksp_rtol: float | None = None
 
     # --- derived helpers ---
     @property
@@ -334,6 +339,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     problem.init_ionic_models(models)
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
+    if scenario.ksp_rtol is not None:
+        problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = (
+            float(scenario.ksp_rtol)
+        )
 
     # Locate sample DOFs on the membrane closest to each (radius, 0, z_target).
     # sample_x_um is in cable coordinates [0, L_um] (NEURON convention: 0 = sec(0)),
