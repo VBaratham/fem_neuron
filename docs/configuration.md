@@ -414,51 +414,158 @@ For clarity:
 
 ---
 
-## Open meta-questions
+## Resolved meta-questions
 
-1. **Do options need to be reproducible?** A modeler running a
-   simulation with non-default options may want to capture the full
-   config in their output (reproducibility). Should `fem_neuron.config`
-   serialize to YAML and embed in result metadata? Probably yes.
+The four open questions from the original draft have been answered;
+this section records the answers so the framework's design intent is
+explicit for future contributors.
 
-2. **Should we version the option set?** As we add options, old
-   scripts may break or silently see different defaults. Consider a
-   `config.api_version = 2` field that pins option semantics.
+### 1. What is "result metadata" — and how do we make options reproducible?
 
-3. **Documentation surface** — every option needs a one-paragraph
-   description, default, valid values, and "when to change this."
-   Auto-generate from dataclass field annotations + `Annotated[…]`
-   metadata? Or keep this doc as the canonical reference?
+In `fem_neuron`, "result" comes in two shapes:
 
-4. **Discoverability** — `config.mesh.<tab>` autocomplete is great
-   for users who know they want to configure the mesh. For users
-   who don't know what's configurable, an introspection helper
-   `fem_neuron.show_options()` that prints the full table would help.
+- **In-process result objects.** `cylinder_compare.SimResult` and
+  `branched_compare.BranchedSimResult` (returned from
+  `run_fem`/`run_fem_branched`) carry an `extra: dict` field. After M4.7
+  Phase 2, the runner inserts `extra["config_snapshot"] = config.snapshot()`
+  before returning. A snapshot is a JSON-serializable dict containing:
+  - `fem_neuron_version` — package version that produced the run
+  - `config_api_version` — schema version of the config layout
+  - `captured_at` — ISO-8601 UTC timestamp
+  - `config` — the full nested config (`mesh`, `codegen`, `solver`,
+    `bio`, `compare`) as plain dicts
+- **On-disk artifacts.** XDMF mesh files, MP4 movies, plot PNGs.
+  These are written without a built-in metadata channel. The convention
+  is to write a `<artifact>.fem_neuron.json` sidecar next to each
+  artifact when reproducibility matters; the snapshot dict is exactly
+  what goes in. This is opt-in at the call site (`json.dump(result.extra
+  ["config_snapshot"], path.with_suffix(".fem_neuron.json").open("w"))`)
+  rather than baked into every writer, since many writers run on rank-0
+  in MPI contexts and we don't want surprise file I/O.
+
+Net answer: result metadata = the `config_snapshot` dict, attached to
+the in-process result object's `extra` field, and optionally serialized
+as a sidecar next to artifact files.
+
+### 2. Versioning policy
+
+`config.api_version` (currently `1`) is a single integer pinned at
+`fem_neuron.config.CONFIG_API_VERSION`. **Bump it** when:
+
+- An option name changes (rename) or is removed.
+- A default value changes in a way that materially changes results.
+- An option's semantics shift (e.g. units change, choices restructured).
+
+**Don't bump** for: adding a new option (old snapshots are still valid;
+they just lack the new field). The bump is a signal to downstream
+consumers that schema reconciliation is needed; `snapshot()` embeds the
+version so a future config-loader can dispatch.
+
+### 3. Auto-generated documentation
+
+The per-field `_HELP` table on each option-group dataclass is the
+canonical source for descriptions; `_CHOICES` is canonical for the
+enum sets. The hand-written prose in this file (rationale,
+trade-offs, alternatives we chose not to expose) stays hand-written.
+The option *table* below is regenerated from the dataclass via
+`tools/gen_config_doc.py`. Run that script after adding or renaming
+an option; it rewrites only the section between the
+auto-generated markers, preserving the surrounding prose.
+
+### 4. Discoverability
+
+`fem_neuron.config.show_options()` prints every option with its
+current value, choices (if any), and one-line help, organized by
+sub-namespace. Designed for interactive use at a Python prompt or
+notebook for users who don't know what's configurable.
+
+---
+
+## Auto-generated option reference
+
+<!-- BEGIN AUTO-GENERATED OPTION TABLE -->
+
+_Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/gen_config_doc.py` to regenerate after changes._
+
+### A. Geometry / mesher (`config.mesh`)
+
+| Option | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `primitive_shape` | `str` | `'cylinder_cone'` | choices: `'cylinder_cone'`, `'polygonal_prism'`, `'swept_polygonal_prism'` | Geometric primitive used to extrude each section. 'cylinder_cone' uses gmsh.occ.addCylinder/addCone (smooth lateral surface, but periodic-parameterization failures on dense reconstructions). 'polygonal_prism' replaces those with regular N-gon prisms (all-flat surfaces, ~1% area error at N=12, gmsh-robust). 'swept_polygonal_prism' additionally sweeps the polygon along each section's pt3d polyline. |
+| `cross_section_n` | `int` | `12` |  | Number of sides on the polygonal cross-section when primitive_shape is a 'polygonal_*' variant. Higher = smoother surface, lower area error, more elements. |
+| `short_section_threshold_um` | `float` | `1.5` |  | Sections with L below this length are handled per 'short_section_handling'. Default tied to h_membrane_um (below which the mesher can't resolve the section). |
+| `short_section_handling` | `str` | `'merge_into_parent'` | choices: `'merge_into_parent'`, `'drop_and_warn'`, `'refine_local'` | What to do with sections shorter than short_section_threshold_um. 'merge_into_parent' appends the section's terminal pt3d to the kept ancestor's polyline (today's default; right for placeholder sections). 'drop_and_warn' eliminates without merge (can leave orphans). 'refine_local' uses a finer h locally so the section IS mesh-able (justified for signal-relevant sub-µm features like nodes-of-Ranvier). |
+| `disconnected_ics_max_bridge_um` | `float` | `0.0` |  | When gmsh fuse leaves multiple ICS components and two topologically-`connect`ed sections have endpoints within this distance, insert a thin bridge cone. 0.0 disables bridging (today's default; multi-component ICS is accepted but axial conduction undercounts across gaps). |
+| `h_membrane_um` | `float` | `1.5` |  | Target tetrahedron edge length near the membrane (gmsh Distance+Threshold size field, SizeMin). |
+| `h_outer_um` | `float` | `80.0` |  | Target tetrahedron edge length in the bulk ECS far from the cell (gmsh size field, SizeMax). |
+| `grade_distance_um` | `float | None` | `None` |  | Width of the transition zone between h_membrane_um and h_outer_um. None = use ecs_pad_um. |
+| `ecs_pad_um` | `float` | `200.0` |  | ECS bounding-box padding beyond the cell's bounding box. Larger = better far-field V_e accuracy + more elements. |
+
+### B. Biophysics (`config.bio`)
+
+| Option | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `hh_reversal_source` | `str` | `'cgx_nernst'` | choices: `'cgx_nernst'`, `'neuron_fixed'`, `'nmodl_assigned'` | Source of HH reversal potentials. 'cgx_nernst' computes from per-ion concentrations (drifts during long sims). 'neuron_fixed' uses NEURON hh.mod's hardcoded values (E_Na=+50, E_K=-77, E_L=-54.3 mV). 'nmodl_assigned' uses whatever the source NMODL declares. |
+| `hh_leak_model` | `str` | `'cgx_per_ion'` | choices: `'cgx_per_ion'`, `'neuron_nonspecific'`, `'both'` | How HH-style leak current is split across ions in our KNP-EMI form. 'cgx_per_ion' uses cgx's per-ion leaks only (matches cgx-HH baseline). 'neuron_nonspecific' uses only NEURON's hh.mod `il` via the carrier ion. 'both' over-counts leak by ~3 S/m². |
+
+### C. Numerics (`config.solver`)
+
+| Option | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `ksp_rtol` | `float` | `1e-08` |  | Linear-solve relative tolerance for the FEM step. 1e-8 is the documented floor for KNP-EMI (relaxing to 1e-7 produces V_m drift > 70 mV). |
+| `time_steps_ode` | `int` | `25` |  | Number of ODE substeps per FEM step in the gating-variable update. Matches cgx HodgkinHuxley default (25). |
+| `direct_solver` | `bool` | `False` |  | Use MUMPS direct solver instead of preconditioned GMRES. Hardcoded True in older M1 demos; use only for tiny problems (scales as O(n^1.5)). |
+
+### D. Codegen / NMODL (`config.codegen`)
+
+| Option | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `verbatim_handling` | `str` | `'raise'` | choices: `'raise'`, `'warn_skip'` | What to do when an NMODL source contains a VERBATIM C block. 'raise' fails codegen with a clear error pointing at the file/line (today's default). 'warn_skip' emits the IonicModel as if the VERBATIM weren't there (the channel runs without whatever the C did — silently wrong). |
+| `derivative_method_default` | `str` | `'forward_euler'` | choices: `'forward_euler'`, `'backward_euler'` | Fallback ODE integrator when Sympy can't reduce a DERIVATIVE block to closed-form Rush-Larsen. 'forward_euler' is conditionally stable, fine at typical dt=0.025 ms. 'backward_euler' is unconditionally stable, ~2× more expensive (not yet implemented). |
+| `nonspecific_carrier_ion` | `str` | `'Cl'` |  | Ion through which NMODL NONSPECIFIC_CURRENT (e.g. hh.mod's `il`) is routed in our KNP-EMI form. Default Cl since Cl has no voltage-gated current in HH. |
+| `channel_registration_order` | `str` | `'alphabetical'` | choices: `'alphabetical'`, `'topological'` | Order in which IonicModels' update_gating_variables runs. Matters for cross-mech ion plumbing (ca → cad → kca). 'alphabetical' = today's default (brittle). 'topological' would use USEION READ/WRITE dependencies (not yet implemented). |
+
+### E. NEURON-side comparison (`config.compare`)
+
+| Option | Type | Default | Choices | Description |
+|---|---|---|---|---|
+| `override_neuron_hh_reversals` | `bool` | `True` |  | When True, validation drivers override seg.ena/seg.ek on NEURON-side HH sims to match cgx's Nernst values (apples-to-apples AP shape). False uses NEURON defaults. |
+| `neuron_hh_ena_mV` | `float` | `64.0` |  | Override value for seg.ena (mV) when override_neuron_hh_reversals. |
+| `neuron_hh_ek_mV` | `float` | `-90.0` |  | Override value for seg.ek (mV) when override_neuron_hh_reversals. |
+
+<!-- END AUTO-GENERATED OPTION TABLE -->
 
 ---
 
 ## Implementation phases
 
-If we agree this is the right shape:
-
-### Phase 1 — Build the `fem_neuron.config` skeleton
+### Phase 1 — Build the `fem_neuron.config` skeleton ✅
 - Nested dataclass; per-attribute defaults from the table above
 - Validation layer (typo guard, valid-value enums)
 - `show_options()` helper
+- `snapshot()` helper for embedding in result metadata
+- `api_version` field
 
-### Phase 2 — Move existing hardcoded knobs into config
-- Swap `_continuerun_branched`'s `h_threshold_um = 1.5` for
-  `config.mesh.short_section_threshold_um`
-- Swap nonspecific carrier from kwarg-only to config default
-- Etc. (each is a small refactor; the option layer is already there)
+### Phase 2 — Move existing hardcoded knobs into config ✅
+- `_continuerun_branched`'s `h_threshold_um` → `config.mesh.short_section_threshold_um`
+- Mesh sizing (`graded_h_membrane_um`, `graded_h_outer_um`,
+  `graded_grade_distance_um`, `ecs_pad_um`) defaults to None, runners
+  fall back to `config.mesh.*`
+- KSP relative tolerance defaults to `config.solver.ksp_rtol`
+- Result objects' `extra["config_snapshot"]` populated for reproducibility
 
-### Phase 3 — Add new options for currently-stuck decisions
-- `mesh.primitive_shape` once polygonal-prism mesher exists
-- `mesh.disconnected_ics_max_bridge_um` once bridging is implemented
-- `bio.hh_leak_model` plumbing (the per-mech kwarg already exists in
-  emitted classes; just route through config when not explicitly set)
+### Phase 3 — Add new options for currently-stuck decisions ✅
+- `config.mesh.primitive_shape` (`cylinder_cone` | `polygonal_prism` |
+  `swept_polygonal_prism`) — unblocks gmsh "Impossible to mesh
+  periodic surface" failures on dense reconstructions (M&S j7).
+- `config.mesh.disconnected_ics_max_bridge_um` — synthesizes thin
+  connector SectionPaths between topologically-`connect`ed sections
+  with small geometric gaps.
+- `config.codegen.nonspecific_carrier_ion` — exposed but not yet
+  wired through emitted-class kwarg defaults.
+- `config.bio.hh_*` — exposed; plumbing through the cgx HH path
+  TBD as part of M&S validation.
 
 ### Phase 4 — Per-section overrides (`sec.fem.<option>`)
-
-Phases 1+2 are the foundation; 3+4 unblock workflows we currently
-can't support.
+Not yet implemented. Will hang off `_Section` when needed (e.g.
+soma wants `cross_section_n=24` while distal axon wants `n=8`).
