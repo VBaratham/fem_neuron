@@ -1033,7 +1033,16 @@ class _HFacade:
             per_section_cm_uF_cm2=per_section_cm,
             I_inj_nA=clamp.amp if clamp else 0.0,
             inj_position_um=inj_xyz,
-            inj_radius_um=max(2.0, ref.diam),
+            # Use the IClamp's own section diameter — not the first
+            # section's. M&S puts IClamp on soma(0.5); soma is ~23 µm
+            # diameter, while the first section in HOC parse order is
+            # often a thin dendrite (~1-2 µm). Using ref.diam here was
+            # making the injection sphere tiny (35 µm³) and far too
+            # focal — most current would be sunk locally and only a
+            # trickle reached the rest of the soma membrane.
+            inj_radius_um=(
+                max(2.0, clamp._segment._section.diam) if clamp else 2.0
+            ),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
         with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
