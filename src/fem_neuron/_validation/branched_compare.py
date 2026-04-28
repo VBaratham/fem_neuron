@@ -113,6 +113,13 @@ class BranchedScenario:
     # 1.0 elsewhere). Default empty → uniform `Cm_uF_cm2` everywhere.
     per_section_cm_uF_cm2: tuple[float, ...] = ()
 
+    # Index of the IClamp's section in `sections` (when known from the
+    # shim). Used by the Neumann IClamp method to pick the right
+    # gamma_tag. -1 = unknown; the runner falls back to closest-centroid
+    # matching (works on small Y-junction tests but breaks on real cells
+    # where many sections cluster in 3D).
+    iclamp_section_idx: int = -1
+
     @property
     def g_leak_S_per_m2(self) -> float:
         return 1.0 / self.Rm_ohm_cm2 * 1e4
@@ -361,22 +368,28 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
                 apply_iclamp_at_membrane,
             )
             from fem_neuron.mesh.branched import TAG_MEMBRANE, TAG_MEMBRANE_BASE
-            # Pick the gamma_tag to inject on. For per-section dispatch
-            # (custom mechanism), find the section whose centerline is
-            # closest to the IClamp's 3D position. For legacy single-mech,
-            # use the global TAG_MEMBRANE.
+            # Pick the gamma_tag to inject on. For per-section dispatch:
+            # prefer the explicit `iclamp_section_idx` from the shim;
+            # fall back to closest-centroid matching against
+            # `inj_position_um`. The closest-centroid path works on
+            # small synthetic tests but BREAKS on real cell
+            # reconstructions where many sections cluster in 3D — on
+            # M&S j7 it picked a thin dendrite instead of soma.
             if scenario.per_section_mechanisms:
-                inj_xyz = np.asarray(scenario.inj_position_um, dtype=np.float64)
-                best_idx = None
-                best_d2 = np.inf
-                for i, sec_path in enumerate(scenario.sections):
-                    pts = sec_path.points_um
-                    centroid = pts.mean(axis=0)
-                    d2 = float(np.sum((centroid - inj_xyz) ** 2))
-                    if d2 < best_d2:
-                        best_d2 = d2
-                        best_idx = i
-                gamma_tag = TAG_MEMBRANE_BASE + best_idx
+                if scenario.iclamp_section_idx >= 0:
+                    gamma_tag = TAG_MEMBRANE_BASE + scenario.iclamp_section_idx
+                else:
+                    inj_xyz = np.asarray(scenario.inj_position_um, dtype=np.float64)
+                    best_idx = None
+                    best_d2 = np.inf
+                    for i, sec_path in enumerate(scenario.sections):
+                        pts = sec_path.points_um
+                        centroid = pts.mean(axis=0)
+                        d2 = float(np.sum((centroid - inj_xyz) ** 2))
+                        if d2 < best_d2:
+                            best_d2 = d2
+                            best_idx = i
+                    gamma_tag = TAG_MEMBRANE_BASE + best_idx
             else:
                 gamma_tag = TAG_MEMBRANE
             diag = apply_iclamp_at_membrane(

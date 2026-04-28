@@ -1043,6 +1043,11 @@ class _HFacade:
             inj_radius_um=(
                 max(2.0, clamp._segment._section.diam) if clamp else 2.0
             ),
+            iclamp_section_idx=(
+                kept_sections.index(clamp._segment._section)
+                if clamp is not None and clamp._segment._section in kept_sections
+                else -1
+            ),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
         with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
