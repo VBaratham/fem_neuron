@@ -621,13 +621,21 @@ def _extract_breakpoint_currents(spec: MechSpec) -> dict[str, str]:
 
 
 def _gating_expr_for_ion(spec: MechSpec, ion_name: str, write_var_rhs: str) -> str | None:
-    """Given the rhs of e.g. `ina = gna*(v-ena)`, find the conductance var (`gna`)
-    and return its rhs from BREAKPOINT (e.g. `gnabar*m*m*m*h`).
+    """Given the rhs of e.g. `ina = gna*(v-ena)` or `ina = (1e-4)*gna*(v-ena)`,
+    find the conductance var (`gna`) and return its rhs from BREAKPOINT
+    (e.g. `gnabar*m*m*m*h`).
+
+    NMODL allows leading numeric/unit-fudge factors before the gating
+    variable — e.g. M&S 1996 channels emit `(1e-4) * gna * (v - ena)`.
+    Match the LAST identifier before `*(v` to handle both forms.
     """
     bp = _extract_breakpoint_currents(spec)
-    # Match patterns like "<gvar>*(v-<ena>)" → extract <gvar>
     import re
-    m = re.match(r"\s*(\w+)\s*\*\s*\(", write_var_rhs)
+    # Match "<gvar> * ( v ... )" — the conductance variable is the
+    # identifier multiplied by the (v - reversal) factor. Allow any
+    # leading product factors. Anchored by `*(\s*v\b` to avoid matching
+    # an outer parenthesized factor like `(1e-4)`.
+    m = re.search(r"(\w+)\s*\*\s*\(\s*v\b", write_var_rhs)
     if not m:
         return None
     gvar = m.group(1)
@@ -635,15 +643,25 @@ def _gating_expr_for_ion(spec: MechSpec, ion_name: str, write_var_rhs: str) -> s
 
 
 def _si_param_for_gating(spec: MechSpec, gating_expr: str) -> str:
-    """Given a gating expression like `gnabar*m*m*m*h`, find the SI-converted
-    parameter reference (e.g. `self._gnabar_si`)."""
-    # The first token in the expression is the conductance density param.
+    """Given a gating expression like `tadj*gbar*m*m*m*h`, find the SI-
+    converted conductance-density parameter reference (e.g.
+    `self._gbar_si`).
+
+    NMODL gating expressions often include scaling factors like ``tadj``
+    (Q10 temperature adjustment) before the actual conductance density
+    parameter. Find the first PARAMETER name in the product — that's the
+    conductance density (in SI-friendly units like S/cm² or pS/µm²).
+
+    Note: this drops the ``tadj`` factor from the FEM-side current. M&S
+    channels at celsius=37, temp=23, q10=2.3 give tadj ≈ 3.16, so this
+    is a meaningful undercount. Tracked as a separate codegen-fidelity
+    issue.
+    """
     tokens = gating_expr.replace("*", " ").split()
-    if not tokens:
-        return "self.zero"
-    pname = tokens[0]
-    if any(p.name == pname for p in spec.parameters):
-        return f"self._{pname}_si"
+    declared_params = {p.name for p in spec.parameters}
+    for tok in tokens:
+        if tok in declared_params:
+            return f"self._{tok}_si"
     return "self.zero"
 
 
@@ -1001,6 +1019,8 @@ def _si_factor_for_unit(units: str | None) -> float:
     table = {
         "S/cm2": 1e4,
         "mho/cm2": 1e4,
+        # pS/µm² = 1e-12 S / 1e-12 m² = 1 S/m² — explicit so it's documented.
+        "pS/um2": 1.0,
         "mV": 1e-3,
         "ms": 1e-3,
         "mA/cm2": 10.0,
