@@ -239,10 +239,12 @@ def _emit_init_body(spec: MechSpec) -> str:
     for p in spec.parameters:
         lines.append(f"self.{p.name} = float({p.name})  # {p.units or '<unitless>'}")
         si = _si_factor_for_unit(p.units)
-        if si != 1.0:
-            lines.append(
-                f"self._{p.name}_si = self.{p.name} * {si}  # {p.units} -> SI"
-            )
+        # Always emit the _si alias — even when factor is 1.0 (units that
+        # are already SI, e.g. pS/µm² = S/m²) — so _eval can reference
+        # self._<param>_si unconditionally without checking factor.
+        lines.append(
+            f"self._{p.name}_si = self.{p.name} * {si}  # {p.units or '<unitless>'} -> SI"
+        )
     if spec.nonspecific_currents:
         lines.append("self.nonspecific_carrier = nonspecific_carrier")
     declared_param_names = {p.name for p in spec.parameters}
