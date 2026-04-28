@@ -862,7 +862,8 @@ class _HFacade:
         # merging extends the parent's polyline so geometry stays
         # continuous and the dropped section's children attach at
         # the parent's (extended) endpoint.
-        h_threshold_um = 1.5  # tied to default graded_h_membrane_um
+        from fem_neuron.config import config as _fem_config
+        h_threshold_um = _fem_config.mesh.short_section_threshold_um
         dropped_set = {s for s in self._sections if s.L < h_threshold_um}
         kept_sections = [s for s in self._sections if s not in dropped_set]
         if not kept_sections:

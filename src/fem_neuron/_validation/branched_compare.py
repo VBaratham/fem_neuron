@@ -54,10 +54,15 @@ class BranchedScenario:
     # membrane-side trace and is not bulk ECS).
     probe_positions_um: tuple[tuple[float, float, float], ...] = ()
 
-    # Mesh sizing (graded gmsh)
-    ecs_pad_um: float = 200.0
-    graded_h_membrane_um: float = 1.5
-    graded_h_outer_um: float = 80.0
+    # Mesh sizing (graded gmsh). When any of these is None, the runner
+    # falls back to ``fem_neuron.config.mesh.*`` — this is the path used
+    # when the shim builds a scenario, so process-global mutations of
+    # ``config.mesh.h_membrane_um`` etc. take effect without scripts
+    # threading them through. Existing scripts that pass numeric values
+    # are unaffected.
+    ecs_pad_um: float | None = None
+    graded_h_membrane_um: float | None = None
+    graded_h_outer_um: float | None = None
     graded_grade_distance_um: float | None = None
     optimize_netgen: bool = False
 
@@ -215,19 +220,39 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         apply_intracellular_current_injection,
     )
     from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
+    from fem_neuron.config import config as _fem_config
 
     from fem_neuron._validation.cylinder_compare import (
         _PhiMRecorder, _RecordingSolverKNPEMI, _locate_ecs_dofs_at_probes,
     )
 
-    # Build the mesh
+    # Build the mesh — fields with None defaults pull from the config
+    # singleton so process-global lever changes propagate without
+    # scenario fields needing to be re-set.
+    ecs_pad_um = (
+        scenario.ecs_pad_um if scenario.ecs_pad_um is not None
+        else _fem_config.mesh.ecs_pad_um
+    )
+    h_membrane_um = (
+        scenario.graded_h_membrane_um if scenario.graded_h_membrane_um is not None
+        else _fem_config.mesh.h_membrane_um
+    )
+    h_outer_um = (
+        scenario.graded_h_outer_um if scenario.graded_h_outer_um is not None
+        else _fem_config.mesh.h_outer_um
+    )
+    grade_distance_um = (
+        scenario.graded_grade_distance_um
+        if scenario.graded_grade_distance_um is not None
+        else _fem_config.mesh.grade_distance_um
+    )
     use_per_section_tags = bool(scenario.per_section_mechanisms)
     mesh_spec = BranchedMeshSpec(
         sections=scenario.sections,
-        ecs_pad_um=scenario.ecs_pad_um,
-        h_membrane_um=scenario.graded_h_membrane_um,
-        h_outer_um=scenario.graded_h_outer_um,
-        grade_distance_um=scenario.graded_grade_distance_um,
+        ecs_pad_um=ecs_pad_um,
+        h_membrane_um=h_membrane_um,
+        h_outer_um=h_outer_um,
+        grade_distance_um=grade_distance_um,
         optimize_netgen=scenario.optimize_netgen,
         per_section_tags=use_per_section_tags,
     )
@@ -371,10 +396,11 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
 
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
-    if scenario.ksp_rtol is not None:
-        problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = (
-            float(scenario.ksp_rtol)
-        )
+    ksp_rtol = (
+        scenario.ksp_rtol if scenario.ksp_rtol is not None
+        else _fem_config.solver.ksp_rtol
+    )
+    problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = float(ksp_rtol)
     if scenario.ksp_nonzero_initial_guess is not None:
         problem.solver_config.setdefault("ksp_settings", {})[
             "non_zero_init_guess"
@@ -421,6 +447,10 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     extra = {
         "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
         "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+        # Reproducibility — capture the full config that produced this run.
+        # Snapshot is JSON-serializable so callers can persist alongside
+        # any artifact (XDMF, MP4, plot PNG) for traceability.
+        "config_snapshot": _fem_config.snapshot(),
     }
     if slice_extractor is not None:
         extra["slice_snapshots"] = recorder.slice_snapshots

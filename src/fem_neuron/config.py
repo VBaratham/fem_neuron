@@ -1,0 +1,378 @@
+"""User-tunable modeling decisions for ``fem_neuron``.
+
+The framework is documented in ``docs/configuration.md``. In short:
+``fem_neuron.config`` is a singleton with nested dataclass children
+(``mesh``, ``codegen``, ``solver``, ``bio``, ``compare``). Set option
+attributes before building the model; the mesher / solver / codegen
+read from the singleton at the moment they need each value, so changes
+take effect even after ``from fem_neuron import h``.
+
+Example::
+
+    from fem_neuron import h, config
+    config.mesh.primitive_shape = "polygonal_prism"
+    config.mesh.cross_section_n = 12
+    config.mesh.disconnected_ics_max_bridge_um = 1.0
+
+    soma = h.Section(name="soma")
+    soma.insert("hh")
+    h.run()
+
+The dataclasses below are the single source of truth for configurable
+options — each field carries a help string in the parent class's
+``_HELP`` table and (where applicable) a tuple of allowed values in
+``_CHOICES``. Both are consumed by ``show_options()`` and by the
+``tools/gen_config_doc.py`` script that regenerates the option
+catalog in ``docs/configuration.md``.
+
+If you add a new option here, also:
+  1. Add an entry to ``_HELP`` describing what it does.
+  2. If the option takes a finite enumerated set, add it to ``_CHOICES``.
+  3. Wire the consuming call site to read it from ``config``.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime, timezone
+from typing import Any, ClassVar
+
+
+# Bumped when the option set changes in a way that could break existing
+# scripts (renamed option, changed default semantics, removed option).
+# Snapshots embed this so a downstream tool can detect mismatch.
+CONFIG_API_VERSION = 1
+
+
+class _OptionGroup:
+    """Mixin: typo-guard + valid-value enforcement on attribute set.
+
+    Subclasses are dataclasses; they declare fields normally and (optionally)
+    populate the class-level ``_CHOICES`` and ``_HELP`` tables.
+    """
+
+    _CHOICES: ClassVar[dict[str, tuple[Any, ...]]] = {}
+    _HELP: ClassVar[dict[str, str]] = {}
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # Allow private attribute writes (dataclass machinery uses these).
+        if not name.startswith("_"):
+            valid = {f.name for f in fields(self)}
+            if name not in valid:
+                raise AttributeError(
+                    f"{type(self).__name__} has no option {name!r}. "
+                    f"Available: {sorted(valid)}"
+                )
+            choices = self._CHOICES.get(name)
+            if choices is not None and value not in choices:
+                raise ValueError(
+                    f"{type(self).__name__}.{name} must be one of {choices}; "
+                    f"got {value!r}"
+                )
+        super().__setattr__(name, value)
+
+
+@dataclass
+class MeshConfig(_OptionGroup):
+    """Geometry / mesher options. See ``docs/configuration.md`` §A."""
+
+    primitive_shape: str = "cylinder_cone"
+    cross_section_n: int = 12
+    short_section_threshold_um: float = 1.5
+    short_section_handling: str = "merge_into_parent"
+    disconnected_ics_max_bridge_um: float = 0.0
+    h_membrane_um: float = 1.5
+    h_outer_um: float = 80.0
+    grade_distance_um: float | None = None
+    ecs_pad_um: float = 200.0
+
+    _CHOICES: ClassVar = {
+        "primitive_shape": (
+            "cylinder_cone",
+            "polygonal_prism",
+            "swept_polygonal_prism",
+        ),
+        "short_section_handling": (
+            "merge_into_parent",
+            "drop_and_warn",
+            "refine_local",
+        ),
+    }
+    _HELP: ClassVar = {
+        "primitive_shape": (
+            "Geometric primitive used to extrude each section. "
+            "'cylinder_cone' uses gmsh.occ.addCylinder/addCone (smooth "
+            "lateral surface, but periodic-parameterization failures on "
+            "dense reconstructions). 'polygonal_prism' replaces those "
+            "with regular N-gon prisms (all-flat surfaces, ~1% area "
+            "error at N=12, gmsh-robust). 'swept_polygonal_prism' "
+            "additionally sweeps the polygon along each section's pt3d "
+            "polyline."
+        ),
+        "cross_section_n": (
+            "Number of sides on the polygonal cross-section when "
+            "primitive_shape is a 'polygonal_*' variant. Higher = "
+            "smoother surface, lower area error, more elements."
+        ),
+        "short_section_threshold_um": (
+            "Sections with L below this length are handled per "
+            "'short_section_handling'. Default tied to h_membrane_um "
+            "(below which the mesher can't resolve the section)."
+        ),
+        "short_section_handling": (
+            "What to do with sections shorter than "
+            "short_section_threshold_um. 'merge_into_parent' appends "
+            "the section's terminal pt3d to the kept ancestor's "
+            "polyline (today's default; right for placeholder sections). "
+            "'drop_and_warn' eliminates without merge (can leave "
+            "orphans). 'refine_local' uses a finer h locally so the "
+            "section IS mesh-able (justified for signal-relevant "
+            "sub-µm features like nodes-of-Ranvier)."
+        ),
+        "disconnected_ics_max_bridge_um": (
+            "When gmsh fuse leaves multiple ICS components and two "
+            "topologically-`connect`ed sections have endpoints within "
+            "this distance, insert a thin bridge cone. 0.0 disables "
+            "bridging (today's default; multi-component ICS is "
+            "accepted but axial conduction undercounts across gaps)."
+        ),
+        "h_membrane_um": (
+            "Target tetrahedron edge length near the membrane (gmsh "
+            "Distance+Threshold size field, SizeMin)."
+        ),
+        "h_outer_um": (
+            "Target tetrahedron edge length in the bulk ECS far from "
+            "the cell (gmsh size field, SizeMax)."
+        ),
+        "grade_distance_um": (
+            "Width of the transition zone between h_membrane_um and "
+            "h_outer_um. None = use ecs_pad_um."
+        ),
+        "ecs_pad_um": (
+            "ECS bounding-box padding beyond the cell's bounding box. "
+            "Larger = better far-field V_e accuracy + more elements."
+        ),
+    }
+
+
+@dataclass
+class CodegenConfig(_OptionGroup):
+    """NMODL codegen options. See ``docs/configuration.md`` §D."""
+
+    verbatim_handling: str = "raise"
+    derivative_method_default: str = "forward_euler"
+    nonspecific_carrier_ion: str = "Cl"
+    channel_registration_order: str = "alphabetical"
+
+    _CHOICES: ClassVar = {
+        "verbatim_handling": ("raise", "warn_skip"),
+        "derivative_method_default": ("forward_euler", "backward_euler"),
+        "channel_registration_order": ("alphabetical", "topological"),
+    }
+    _HELP: ClassVar = {
+        "verbatim_handling": (
+            "What to do when an NMODL source contains a VERBATIM C "
+            "block. 'raise' fails codegen with a clear error pointing "
+            "at the file/line (today's default). 'warn_skip' emits the "
+            "IonicModel as if the VERBATIM weren't there (the channel "
+            "runs without whatever the C did — silently wrong)."
+        ),
+        "derivative_method_default": (
+            "Fallback ODE integrator when Sympy can't reduce a "
+            "DERIVATIVE block to closed-form Rush-Larsen. "
+            "'forward_euler' is conditionally stable, fine at typical "
+            "dt=0.025 ms. 'backward_euler' is unconditionally stable, "
+            "~2× more expensive (not yet implemented)."
+        ),
+        "nonspecific_carrier_ion": (
+            "Ion through which NMODL NONSPECIFIC_CURRENT (e.g. "
+            "hh.mod's `il`) is routed in our KNP-EMI form. Default Cl "
+            "since Cl has no voltage-gated current in HH."
+        ),
+        "channel_registration_order": (
+            "Order in which IonicModels' update_gating_variables runs. "
+            "Matters for cross-mech ion plumbing (ca → cad → kca). "
+            "'alphabetical' = today's default (brittle). 'topological' "
+            "would use USEION READ/WRITE dependencies (not yet "
+            "implemented)."
+        ),
+    }
+
+
+@dataclass
+class SolverConfig(_OptionGroup):
+    """Numerics options. See ``docs/configuration.md`` §C."""
+
+    ksp_rtol: float = 1e-8
+    time_steps_ode: int = 25
+    direct_solver: bool = False
+
+    _HELP: ClassVar = {
+        "ksp_rtol": (
+            "Linear-solve relative tolerance for the FEM step. 1e-8 is "
+            "the documented floor for KNP-EMI (relaxing to 1e-7 "
+            "produces V_m drift > 70 mV)."
+        ),
+        "time_steps_ode": (
+            "Number of ODE substeps per FEM step in the gating-variable "
+            "update. Matches cgx HodgkinHuxley default (25)."
+        ),
+        "direct_solver": (
+            "Use MUMPS direct solver instead of preconditioned GMRES. "
+            "Hardcoded True in older M1 demos; use only for tiny "
+            "problems (scales as O(n^1.5))."
+        ),
+    }
+
+
+@dataclass
+class BioConfig(_OptionGroup):
+    """Biophysics modeling-philosophy options. See ``docs/configuration.md`` §B."""
+
+    hh_reversal_source: str = "cgx_nernst"
+    hh_leak_model: str = "cgx_per_ion"
+
+    _CHOICES: ClassVar = {
+        "hh_reversal_source": ("cgx_nernst", "neuron_fixed", "nmodl_assigned"),
+        "hh_leak_model": ("cgx_per_ion", "neuron_nonspecific", "both"),
+    }
+    _HELP: ClassVar = {
+        "hh_reversal_source": (
+            "Source of HH reversal potentials. 'cgx_nernst' computes "
+            "from per-ion concentrations (drifts during long sims). "
+            "'neuron_fixed' uses NEURON hh.mod's hardcoded values "
+            "(E_Na=+50, E_K=-77, E_L=-54.3 mV). 'nmodl_assigned' uses "
+            "whatever the source NMODL declares."
+        ),
+        "hh_leak_model": (
+            "How HH-style leak current is split across ions in our "
+            "KNP-EMI form. 'cgx_per_ion' uses cgx's per-ion leaks "
+            "only (matches cgx-HH baseline). 'neuron_nonspecific' "
+            "uses only NEURON's hh.mod `il` via the carrier ion. "
+            "'both' over-counts leak by ~3 S/m²."
+        ),
+    }
+
+
+@dataclass
+class CompareConfig(_OptionGroup):
+    """NEURON-side comparison settings. See ``docs/configuration.md`` §E."""
+
+    override_neuron_hh_reversals: bool = True
+    neuron_hh_ena_mV: float = 64.0
+    neuron_hh_ek_mV: float = -90.0
+
+    _HELP: ClassVar = {
+        "override_neuron_hh_reversals": (
+            "When True, validation drivers override seg.ena/seg.ek on "
+            "NEURON-side HH sims to match cgx's Nernst values "
+            "(apples-to-apples AP shape). False uses NEURON defaults."
+        ),
+        "neuron_hh_ena_mV": "Override value for seg.ena (mV) when override_neuron_hh_reversals.",
+        "neuron_hh_ek_mV": "Override value for seg.ek (mV) when override_neuron_hh_reversals.",
+    }
+
+
+@dataclass
+class Config(_OptionGroup):
+    """Top-level configuration namespace. Singleton at ``fem_neuron.config``."""
+
+    api_version: int = CONFIG_API_VERSION
+    mesh: MeshConfig = field(default_factory=MeshConfig)
+    codegen: CodegenConfig = field(default_factory=CodegenConfig)
+    solver: SolverConfig = field(default_factory=SolverConfig)
+    bio: BioConfig = field(default_factory=BioConfig)
+    compare: CompareConfig = field(default_factory=CompareConfig)
+
+    _HELP: ClassVar = {
+        "api_version": (
+            "Pin option semantics. Bumped when option names change "
+            "or default-value semantics shift. Snapshots embed this."
+        ),
+        "mesh": "Geometry / mesher options.",
+        "codegen": "NMODL codegen options.",
+        "solver": "Numerics options.",
+        "bio": "Biophysics modeling-philosophy options.",
+        "compare": "NEURON-side comparison settings.",
+    }
+
+    def reset(self) -> None:
+        """Restore all options to defaults. Useful between test cases."""
+        cls = type(self)
+        for f in fields(self):
+            if f.name == "api_version":
+                continue
+            sub_cls = type(getattr(self, f.name))
+            setattr(self, f.name, sub_cls())
+
+    def snapshot(self) -> dict:
+        """Return a JSON-able dict capturing the full current config plus
+        run metadata. Designed to be embedded in result objects' ``extra``
+        dict and/or written as a sidecar next to artifact files for
+        reproducibility.
+        """
+        from fem_neuron import __version__ as _fn_version
+
+        return {
+            "fem_neuron_version": _fn_version,
+            "config_api_version": self.api_version,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "config": _config_to_plain(self),
+        }
+
+    def show_options(self, *, file=None) -> None:
+        """Print every option, current value, and one-line help.
+
+        Discoverability helper — meant to be called interactively from
+        a Python prompt or notebook so the user can see what's tunable.
+        """
+        import sys
+        out = file if file is not None else sys.stdout
+        print(f"fem_neuron.config (api_version={self.api_version})", file=out)
+        for f in fields(self):
+            if f.name == "api_version":
+                continue
+            sub = getattr(self, f.name)
+            sub_help = type(self)._HELP.get(f.name, "")
+            print(f"\n[{f.name}] — {sub_help}", file=out)
+            for sf in fields(sub):
+                val = getattr(sub, sf.name)
+                hlp = type(sub)._HELP.get(sf.name, "")
+                choices = type(sub)._CHOICES.get(sf.name)
+                line = f"  {sf.name} = {val!r}"
+                if choices is not None:
+                    line += f"  choices: {choices}"
+                if hlp:
+                    line += f"\n      {hlp}"
+                print(line, file=out)
+
+
+def _config_to_plain(cfg: Config) -> dict:
+    """Recursive asdict that handles our nested option groups."""
+    out = {}
+    for f in fields(cfg):
+        v = getattr(cfg, f.name)
+        if hasattr(v, "__dataclass_fields__"):
+            out[f.name] = _config_to_plain(v)
+        else:
+            out[f.name] = v
+    return out
+
+
+# The singleton. Importing `fem_neuron.config` returns this object; users
+# mutate its sub-namespaces directly. We intentionally do NOT freeze it —
+# callers expect to set options after import.
+config = Config()
+
+
+__all__ = [
+    "config",
+    "Config",
+    "MeshConfig",
+    "CodegenConfig",
+    "SolverConfig",
+    "BioConfig",
+    "CompareConfig",
+    "CONFIG_API_VERSION",
+]

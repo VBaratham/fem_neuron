@@ -117,9 +117,11 @@ class CylinderScenario:
     # ignored; instead the size field grows from `graded_h_membrane_um`
     # at the membrane to `graded_h_outer_um` at the outer wall over a
     # distance of `graded_grade_distance_um` (default = ecs_pad_um).
+    # When None, the runner falls back to ``fem_neuron.config.mesh.*`` so
+    # process-global lever changes propagate without per-scenario plumbing.
     use_graded_mesh: bool = False
-    graded_h_membrane_um: float = 1.5
-    graded_h_outer_um: float = 50.0
+    graded_h_membrane_um: float | None = None
+    graded_h_outer_um: float | None = None
     graded_grade_distance_um: float | None = None
 
     # Perf: see BranchedScenario for details. Reuse the LHS matrix
@@ -203,9 +205,26 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
 
     from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
     from CGx.KNPEMI.KNPEMIx_solver import SolverKNPEMI
+    from fem_neuron.config import config as _fem_config
 
-    # Mesh
-    ecs_pad = scenario.ecs_pad_um if scenario.ecs_pad_um is not None else max(10.0, 2 * scenario.radius_um)
+    # Mesh — pull defaults from config.mesh when scenario fields are None.
+    ecs_pad = (
+        scenario.ecs_pad_um if scenario.ecs_pad_um is not None
+        else _fem_config.mesh.ecs_pad_um
+    )
+    h_membrane_um = (
+        scenario.graded_h_membrane_um if scenario.graded_h_membrane_um is not None
+        else _fem_config.mesh.h_membrane_um
+    )
+    h_outer_um = (
+        scenario.graded_h_outer_um if scenario.graded_h_outer_um is not None
+        else _fem_config.mesh.h_outer_um
+    )
+    grade_distance_um = (
+        scenario.graded_grade_distance_um
+        if scenario.graded_grade_distance_um is not None
+        else _fem_config.mesh.grade_distance_um
+    )
     mesh_stem = work_dir / "cyl"
     if scenario.use_graded_mesh:
         from fem_neuron.mesh.cylinder_graded import (
@@ -215,12 +234,12 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
             L_um=scenario.L_um,
             radius_um=scenario.radius_um,
             ecs_pad_um=ecs_pad,
-            h_membrane_um=scenario.graded_h_membrane_um,
-            h_outer_um=scenario.graded_h_outer_um,
-            grade_distance_um=scenario.graded_grade_distance_um,
+            h_membrane_um=h_membrane_um,
+            h_outer_um=h_outer_um,
+            grade_distance_um=grade_distance_um,
         )
         print(f"[FEM mesh] graded: pad={ecs_pad}µm, "
-              f"h={scenario.graded_h_membrane_um}→{scenario.graded_h_outer_um}µm")
+              f"h={h_membrane_um}→{h_outer_um}µm")
         mesh_path = cylinder_graded_to_xdmf(spec, mesh_stem)
     else:
         n_axial = scenario.n_axial_override if scenario.n_axial_override else int(scenario.L_um / 10.0)
@@ -398,10 +417,11 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         problem.gating_variables = True
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
-    if scenario.ksp_rtol is not None:
-        problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = (
-            float(scenario.ksp_rtol)
-        )
+    ksp_rtol = (
+        scenario.ksp_rtol if scenario.ksp_rtol is not None
+        else _fem_config.solver.ksp_rtol
+    )
+    problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = float(ksp_rtol)
     if scenario.ksp_nonzero_initial_guess is not None:
         problem.solver_config.setdefault("ksp_settings", {})[
             "non_zero_init_guess"
@@ -456,6 +476,8 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         "c_e_xt": recorder.c_e_xt.copy(),
         "c_i_avg_kt": recorder.c_i_avg.copy(),  # shape (n_ions, n_t), mol/m³
         "ion_names": list(recorder.ion_names),
+        # Reproducibility — see BranchedScenario for rationale.
+        "config_snapshot": _fem_config.snapshot(),
     }
     if scenario.probe_positions_um:
         extra["V_e_probe_xt_V"] = recorder.V_e_probe_xt_V.copy()
