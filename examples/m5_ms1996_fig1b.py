@@ -89,6 +89,12 @@ def main():
         "--no-simplify-pt3d", dest="simplify_pt3d", action="store_false",
     )
     parser.add_argument(
+        "--direct-solver", action="store_true",
+        help="Use MUMPS direct solver. Required for large branched cells "
+             "(>10 sections) — iterative solver hits matrix conditioning "
+             "limits and produces zero V_m response (see commit 3ddec79).",
+    )
+    parser.add_argument(
         "--out", type=Path, default=None,
         help="Output npz path (default: figures/m5_ms1996_fig1b_vm.npz).",
     )
@@ -134,9 +140,11 @@ tstop = {args.tstop}
     config.mesh.cross_section_n = args.cross_section_n
     config.mesh.h_membrane_um = args.h_membrane_um
     config.mesh.simplify_pt3d_polyline = args.simplify_pt3d
+    config.solver.direct_solver = args.direct_solver
     print(f"  config.mesh: primitive_shape={args.primitive_shape}, "
           f"n={args.cross_section_n}, h_membrane={args.h_membrane_um} µm, "
           f"simplify_pt3d={args.simplify_pt3d}")
+    print(f"  config.solver: direct_solver={args.direct_solver}")
     print(f"  registered: {sorted(h._mech_registry.known_suffixes())}")
     print(f"  NEURON DLLs: {[str(p) for p in h._neuron_dlls]}")
 
