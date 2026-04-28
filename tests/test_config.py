@@ -120,3 +120,33 @@ def test_help_text_present_for_every_field():
             assert fld.name in group_cls._HELP, (
                 f"{group_cls.__name__}.{fld.name} has no help text"
             )
+
+
+def test_choices_in_dataclass_match_actual_default():
+    """Each enum field's default value must itself be in its _CHOICES tuple.
+
+    Catches drift where someone changes a choices tuple but forgets to
+    update the default (or vice versa).
+    """
+    from dataclasses import fields as _fields
+    for group_cls in (MeshConfig, CodegenConfig, SolverConfig, BioConfig, CompareConfig):
+        for fld in _fields(group_cls):
+            choices = group_cls._CHOICES.get(fld.name)
+            if choices is None:
+                continue
+            assert fld.default in choices, (
+                f"{group_cls.__name__}.{fld.name} default {fld.default!r} "
+                f"is not in _CHOICES {choices}"
+            )
+
+
+def test_snapshot_round_trips_through_yaml_when_available():
+    """If pyyaml is installed, snapshot is YAML-serializable too —
+    handy for sidecar files. Skipped if pyyaml isn't available.
+    """
+    yaml = pytest.importorskip("yaml")
+    config.mesh.primitive_shape = "polygonal_prism"
+    snap = config.snapshot()
+    encoded = yaml.safe_dump(snap)
+    decoded = yaml.safe_load(encoded)
+    assert decoded["config"]["mesh"]["primitive_shape"] == "polygonal_prism"

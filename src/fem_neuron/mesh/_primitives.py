@@ -107,26 +107,32 @@ def _add_polygonal_prism(
 ) -> int:
     """N-gon prism (uniform diameter) or N-gon frustum (tapered).
 
-    Builds two parallel polygons (start and end), lofts a ruled solid
-    between them. The polygon plane at each end is perpendicular to
-    the local axis (p1 - p0); orientation around the axis is chosen so
-    consecutive segments of the same section get a consistent reference
-    direction (deterministic but not optimized for branch-point
-    smoothness — that's the swept variant's job).
+    Two paths:
+
+    * **Uniform** (d0 == d1): build a planar N-gon surface at p0
+      perpendicular to the segment axis, then ``gmsh.occ.extrude`` it
+      by (p1 - p0). Cheap — extrude is O(N) OCC operations.
+    * **Tapered** (d0 != d1): build start + end polygons and use
+      ``gmsh.occ.addThruSections([start_loop, end_loop],
+      makeSolid=True, makeRuled=True)``. Heavier (loft solver) but
+      needed for diameter changes.
+
+    The uniform path is essential for performance on real cells: a
+    typical M&S morphology has a few tapered hillock segments and
+    hundreds of uniform-diameter segments. Routing every segment
+    through ThruSections would dominate the build time.
 
     With ``n_sides=12`` the lateral surface area underestimates the
-    true cylinder by ~1%. Higher N reduces the error at the cost of
-    more elements; lower N (≥6) is fine for visualization-grade runs.
+    true cylinder by ~1%. Higher N reduces error; lower N (≥6) is
+    fine for visualization-grade runs.
     """
     if n_sides < 3:
         raise ValueError(f"n_sides={n_sides} too small; need ≥3.")
     axis = p1 - p0
     axis_hat = axis / np.linalg.norm(axis)
 
-    # Local frame: pick e1 perpendicular to the axis (choose the world
-    # axis least parallel to `axis` and Gram-Schmidt), e2 = axis × e1.
-    # This is deterministic per segment but doesn't enforce continuity
-    # across section pt3d points — `fuse` resolves any small overlap.
+    # Local frame: pick e1 perpendicular to axis (choose the world
+    # axis least parallel and Gram-Schmidt), e2 = axis × e1.
     ref = np.array([1.0, 0.0, 0.0])
     if abs(np.dot(ref, axis_hat)) > 0.9:
         ref = np.array([0.0, 1.0, 0.0])
@@ -136,8 +142,57 @@ def _add_polygonal_prism(
 
     r0 = float(d0) / 2.0
     r1 = float(d1) / 2.0
-
     angles = np.linspace(0.0, 2.0 * np.pi, n_sides, endpoint=False)
+
+    if abs(r0 - r1) < 1e-9:
+        return _polygonal_prism_uniform(
+            gmsh, p0, axis, r0, n_sides, angles, e1, e2,
+        )
+    return _polygonal_prism_tapered(
+        gmsh, p0, p1, r0, r1, n_sides, angles, e1, e2,
+    )
+
+
+def _polygonal_prism_uniform(
+    gmsh, p0: np.ndarray, axis: np.ndarray, r: float, n_sides: int,
+    angles: np.ndarray, e1: np.ndarray, e2: np.ndarray,
+) -> int:
+    """Uniform-diameter prism via planar polygon + ``occ.extrude``.
+
+    Much faster than ThruSections — important on real cell
+    reconstructions which have hundreds of segments.
+    """
+    pt_tags = []
+    for theta in angles:
+        offset = np.cos(theta) * e1 + np.sin(theta) * e2
+        pt = p0 + r * offset
+        pt_tags.append(gmsh.model.occ.addPoint(*[float(c) for c in pt]))
+    line_tags = [
+        gmsh.model.occ.addLine(pt_tags[i], pt_tags[(i + 1) % n_sides])
+        for i in range(n_sides)
+    ]
+    loop = gmsh.model.occ.addCurveLoop(line_tags)
+    surface = gmsh.model.occ.addPlaneSurface([loop])
+
+    out = gmsh.model.occ.extrude(
+        [(2, surface)],
+        float(axis[0]), float(axis[1]), float(axis[2]),
+    )
+    # extrude returns a list of (dim, tag) pairs in this order: the
+    # extruded surface (dim=2), the resulting volume (dim=3), and one
+    # (dim=2) entry per lateral face (N of them). The (3, tag) is the
+    # one we want.
+    vol_tags = [t for (dim, t) in out if dim == 3]
+    if not vol_tags:
+        raise RuntimeError(f"extrude produced no 3D volume: {out!r}")
+    return vol_tags[0]
+
+
+def _polygonal_prism_tapered(
+    gmsh, p0: np.ndarray, p1: np.ndarray, r0: float, r1: float,
+    n_sides: int, angles: np.ndarray, e1: np.ndarray, e2: np.ndarray,
+) -> int:
+    """Tapered prism via two polygons + addThruSections (heavy)."""
     start_pts = []
     end_pts = []
     for theta in angles:
@@ -146,7 +201,6 @@ def _add_polygonal_prism(
         ep = p1 + r1 * offset
         start_pts.append(gmsh.model.occ.addPoint(*[float(c) for c in sp]))
         end_pts.append(gmsh.model.occ.addPoint(*[float(c) for c in ep]))
-
     start_lines = [
         gmsh.model.occ.addLine(start_pts[i], start_pts[(i + 1) % n_sides])
         for i in range(n_sides)
@@ -157,18 +211,12 @@ def _add_polygonal_prism(
     ]
     start_loop = gmsh.model.occ.addCurveLoop(start_lines)
     end_loop = gmsh.model.occ.addCurveLoop(end_lines)
-
-    # ThruSections lofts a solid spanning the two closed wires. With
-    # `makeRuled=True` the lateral faces are flat quads (one per side
-    # of the polygon) — exactly what we want to avoid the periodic-
-    # surface failure that round primitives hit on dense morphologies.
     out = gmsh.model.occ.addThruSections(
         [start_loop, end_loop], makeSolid=True, makeRuled=True,
     )
     vol_tags = [t for (dim, t) in out if dim == 3]
     if not vol_tags:
         raise RuntimeError(
-            "addThruSections produced no 3D volume; "
-            f"got {out!r} for prism segment p0={p0}, p1={p1}, n={n_sides}"
+            f"addThruSections produced no 3D volume: {out!r}"
         )
     return vol_tags[0]
