@@ -303,7 +303,10 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
             "a_syn": 1.0, "T_stim": 1.0, "scale": False,
         },
         "solver": {
-            "direct": scenario.direct_solver,
+            "direct": (
+                scenario.direct_solver if scenario.direct_solver
+                else _fem_config.solver.direct_solver
+            ),
             "output": {
                 "save_xdmf": False, "save_cpoints": False,
                 "save_pngs": False, "save_dat": False,

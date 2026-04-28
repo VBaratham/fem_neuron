@@ -1043,10 +1043,8 @@ class _HFacade:
             inj_radius_um=(
                 max(2.0, clamp._segment._section.diam) if clamp else 2.0
             ),
-            iclamp_section_idx=(
-                kept_sections.index(clamp._segment._section)
-                if clamp is not None and clamp._segment._section in kept_sections
-                else -1
+            iclamp_section_idx=_iclamp_section_index(
+                clamp, kept_sections, verbose=True,
             ),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
@@ -1162,6 +1160,43 @@ def _apply_builtin_mech_params(sec: "_Section", mech_name: str, params: dict) ->
         sec._mech_params[mech_name] = {
             k: _scalar(v) for k, v in params.items()
         }
+
+
+def _iclamp_section_index(clamp, kept_sections: list, *, verbose: bool = False) -> int:
+    """Return the IClamp's section index in `kept_sections`, or -1 if not found.
+
+    Used by the Neumann IClamp dispatch to target the correct gamma_tag.
+    Falls back to -1 (caller's centroid heuristic) when the IClamp's
+    section was filtered out by the sub-mesh-section merge step — in
+    that case the IClamp's section was merged into a parent, and the
+    parent's gamma_tag is the right target. Today's implementation
+    doesn't track that mapping, so we fall back to centroid (which finds
+    the parent if it's geometrically close, fingers crossed).
+    """
+    if clamp is None:
+        return -1
+    sec = clamp._segment._section
+    # Use identity comparison (i.e. `is`) since _Section relies on default
+    # object identity for equality. `in` would do `==` which is also
+    # identity for default-identity classes — but be explicit.
+    for i, s in enumerate(kept_sections):
+        if s is sec:
+            if verbose:
+                print(
+                    f"[shim IClamp] section={sec.name!r} (id={id(sec):x}) "
+                    f"→ kept_sections idx={i} (of {len(kept_sections)} kept), "
+                    f"gamma_tag={100 + i}",
+                    flush=True,
+                )
+            return i
+    if verbose:
+        print(
+            f"[shim IClamp] section={sec.name!r} NOT in kept_sections "
+            f"(was it dropped by sub-mesh-merge? L={sec.L} µm, "
+            f"threshold tied to h_membrane). Falling back to centroid heuristic.",
+            flush=True,
+        )
+    return -1
 
 
 def _scalar(v) -> float:

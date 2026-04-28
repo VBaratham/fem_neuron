@@ -316,7 +316,14 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
             "a_syn": 1.0, "T_stim": 1.0, "scale": False,
         },
         "solver": {
-            "direct": scenario.direct_solver,
+            # scenario.direct_solver=False is the legacy default; fall
+            # back to config.solver.direct_solver so the config flag
+            # actually engages MUMPS (otherwise cgx silently uses
+            # iterative regardless).
+            "direct": (
+                scenario.direct_solver if scenario.direct_solver
+                else _fem_config.solver.direct_solver
+            ),
             "output": {
                 "save_xdmf": False, "save_cpoints": False,
                 "save_pngs": False, "save_dat": False,
@@ -378,6 +385,12 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
             if scenario.per_section_mechanisms:
                 if scenario.iclamp_section_idx >= 0:
                     gamma_tag = TAG_MEMBRANE_BASE + scenario.iclamp_section_idx
+                    if problem.mesh.comm.rank == 0:
+                        print(
+                            f"[branched IClamp] using shim iclamp_section_idx="
+                            f"{scenario.iclamp_section_idx} → gamma_tag={gamma_tag}",
+                            flush=True,
+                        )
                 else:
                     inj_xyz = np.asarray(scenario.inj_position_um, dtype=np.float64)
                     best_idx = None
