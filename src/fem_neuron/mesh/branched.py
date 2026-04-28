@@ -255,15 +255,25 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         # Build per-segment primitives. Shape dispatched via config:
         # - cylinder_cone (default): gmsh OCC addCylinder/addCone
         # - polygonal_prism / swept_polygonal_prism: N-gon prisms via
-        #   ThruSections, sidesteps the periodic-surface failure on
-        #   dense reconstructions (M&S j7 et al.)
+        #   extrude (uniform) or addThruSections (tapered). Sidesteps
+        #   the periodic-surface failure on dense reconstructions
+        #   (M&S j7 et al.)
+        #
+        # Two-stage fuse for performance: real cells produce hundreds-
+        # to-thousands of segment primitives. A single global fuse is
+        # OCC O(N^2-ish) and dominates wall clock on M&S-class
+        # reconstructions. We instead fuse intra-section first (avg
+        # ~10-20 segments per section) then fuse the per-section
+        # solids globally (~few dozen to hundreds). Total work drops
+        # roughly by the average-segments-per-section factor.
         from fem_neuron.config import config as _fem_config
         primitive_shape = _fem_config.mesh.primitive_shape
         n_sides = _fem_config.mesh.cross_section_n
-        cyl_tags: list[int] = []
+        per_section_segment_tags: list[list[int]] = []
         for sec_path in spec.sections:
             pts = sec_path.points_um
             diams = sec_path.diameters_um
+            sec_tags: list[int] = []
             for i in range(pts.shape[0] - 1):
                 tag = add_segment_primitive(
                     gmsh,
@@ -273,24 +283,50 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
                     n_sides=n_sides,
                 )
                 if tag is not None:  # None = zero-length segment, skip
-                    cyl_tags.append(tag)
+                    sec_tags.append(tag)
+            per_section_segment_tags.append(sec_tags)
 
-        if not cyl_tags:
-            raise ValueError("No primitives generated — every section had zero length?")
+        # Intra-section pre-fuse — turn each section's segment list into
+        # a single solid. For sections with one segment, no fuse is needed.
+        per_section_solid_tags: list[int] = []
+        for sec_tags in per_section_segment_tags:
+            if not sec_tags:
+                continue
+            if len(sec_tags) == 1:
+                per_section_solid_tags.append(sec_tags[0])
+                continue
+            fused, _map = gmsh.model.occ.fuse(
+                [(3, sec_tags[0])],
+                [(3, t) for t in sec_tags[1:]],
+            )
+            sec_solids = [t for dim, t in fused if dim == 3]
+            if not sec_solids:
+                raise RuntimeError(
+                    f"intra-section gmsh.fuse produced no 3D output: {fused}"
+                )
+            # If the section's segments form a non-overlapping chain (e.g.
+            # because pt3d points moved slightly), `fuse` may return
+            # multiple solids. Carry them all forward into the global
+            # fuse; the multi-component-ICS path downstream will absorb
+            # any residual disconnections.
+            per_section_solid_tags.extend(sec_solids)
 
-        # Fuse cylinder/cone primitives into one or more ICS solids. For
-        # well-connected morphologies (everything physically overlaps)
-        # we get a single fused solid. Real reconstructions (M&S j7 et
-        # al.) often have geometric gaps where sections nominally
-        # `connect` topologically but don't physically overlap, so
-        # `fuse()` leaves multiple disconnected components — we treat
-        # them all as ICS sub-volumes.
-        if len(cyl_tags) == 1:
-            ics_tags_pre_frag = [cyl_tags[0]]
+        if not per_section_solid_tags:
+            raise ValueError(
+                "No primitives generated — every section had zero length?"
+            )
+
+        # Global fuse of per-section solids into the cell ICS. Real
+        # reconstructions can produce multiple disconnected components
+        # here (sections that don't physically overlap their parents);
+        # we keep all of them as ICS sub-volumes (multi-component
+        # support, see commit b403cfc).
+        if len(per_section_solid_tags) == 1:
+            ics_tags_pre_frag = [per_section_solid_tags[0]]
         else:
             fused, _map = gmsh.model.occ.fuse(
-                [(3, cyl_tags[0])],
-                [(3, t) for t in cyl_tags[1:]],
+                [(3, per_section_solid_tags[0])],
+                [(3, t) for t in per_section_solid_tags[1:]],
             )
             ics_tags_pre_frag = [t for dim, t in fused if dim == 3]
             if not ics_tags_pre_frag:
@@ -374,9 +410,12 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             gmsh.model.mesh.optimize("Netgen")
 
         gmsh.write(str(msh_path))
+        n_segments = sum(len(t) for t in per_section_segment_tags)
         print(
             f"[branched mesh rank0] {len(spec.sections)} sections, "
-            f"{len(cyl_tags)} cylinders, pad={pad}µm; "
+            f"{n_segments} segments → {len(per_section_solid_tags)} "
+            f"per-section solids → {len(ics_tags_pre_frag)} ICS pre-frag, "
+            f"pad={pad}µm; "
             f"h={spec.h_membrane_um}→{spec.h_outer_um}µm over {grade_d}µm; "
             f".msh written to {msh_path}"
         )
