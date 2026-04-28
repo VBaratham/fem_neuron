@@ -279,3 +279,76 @@ Three example drivers in `examples/`:
 | M4 Y-junction passive | 3-section Y, y=0 slice (captures full Y projection), 100 frames | `figures/videos/m4_y_junction.mp4` |
 
 The M4 video is the most informative: V_e injection blob clearly localizes near the IClamp (z=0), spreads up the parent cable, and the Y-junction's daughter branches show distinct V_e gradients during the early ms.
+
+## M5 (Mainen-Sejnowski): blocked on IClamp + matrix conditioning (2026-04-28)
+
+First attempt at M&S j7 (L4-stellate, 87 sections after merge). Mesh build via
+the M4.6 polygonal-prism + simplify_pt3d switches works (5 min, 173K tets), but
+**V_m at soma(0.5) is flat at -70 mV throughout** across a 50 ms baseline run.
+
+### Three codegen bugs found and fixed during diagnosis
+
+1. **`(1e-4)` regex** (commit `2d03e38`). M&S declares `ina = (1e-4) * gna * (v - ena)`;
+   our regex matched `<gvar>*(` at the start of the rhs, returned None for the
+   leading `(1e-4)`. Result: every codegen-emitted `_eval` returned `self.zero`.
+2. **`_<param>_si` alias** (commit `5ef2c1c`). When SI factor was 1.0 (e.g. pS/µm²
+   = S/m²), the alias was never emitted; `_eval` got `AttributeError` at runtime.
+3. **IClamp radius** (commit `7c1b5e7`). Used `_sections[0].diam` (often a thin
+   dendrite) instead of `clamp._segment._section.diam` (~23 µm soma).
+
+After all three fixes V_m still doesn't move. Diagnostic walk on a passive
+multi-section cable (`examples/m5_diagnostic_passive.py`) isolated **two
+remaining compounding bugs** that block M5:
+
+### Compounding bug 1: bulk-source IClamp magnitude (known M1-era issue)
+
+`current_injection.py` already documents the bulk-source `f_phi_i` undercounts
+V_m by ~30× compared to NEURON (2026-04-25 comment, never resolved). Diagnostic
+confirms across passive section counts:
+
+| sections | observed deflection | expected (1/G_total) | ratio |
+|---|---|---|---|
+| 3 | 13.5 mV | ~123 mV | 0.11× |
+| 5 | 9.8 mV | ~62 mV | 0.16× |
+| 10 | 6.5 mV | ~37 mV | 0.18× |
+| 30 | 0.0 mV | ~14 mV | 0.0× |
+
+### Compounding bug 2: matrix conditioning at scale (new)
+
+At 30+ sections (1.5 mm cable), with default `ksp_rtol=1e-8`:
+- KSP iters = **0 throughout** — warm-started initial guess accepted without
+  iteration. The 14-mV expected V_m signal sits below the rtol threshold.
+
+Tightened to `ksp_rtol=1e-13`:
+- KSP iters = 10–58 per step (system has real work)
+- but many steps **DIVERGED with BREAKDOWN** — Krylov breakdown from numerical
+  instability.
+
+The matrix is severely ill-conditioned at this scale. Compound with bug 1 means
+the V_m signal disappears entirely beyond ~10 sections — the sin tabula rasa for
+M&S validation.
+
+### Three remediation paths (any unblocks M5)
+
+A. **Neumann BC IClamp at membrane facet** (recommended). Replace bulk source
+   `inner(self.f_phi_i, vphi_i) * dxi` with a Neumann condition on the
+   IClamp's gamma_tag facets, integrated as part of the existing channel
+   current term structure. Maps directly to NEURON's "current at a 1D node"
+   semantics. Likely avoids both bugs since the source is at the membrane,
+   not in the bulk. ~half day to implement.
+
+B. **Preconditioner tuning**. cgx defaults to BoomerAMG; test ICC / Jacobi /
+   custom block preconditioner / direct MUMPS for medium meshes. ~1 day.
+
+C. **Geometry preprocessing**. Finer h_membrane on thin axons; smaller ECS pad.
+   May be partial fix.
+
+### Ancillary findings during this session
+
+- LHS-reuse via `config.solver.reassemble_lhs_every` works: 2× per-step speedup
+  on j7 with stride=5 (assemble drops from 6.6 s/step to ~3 s/step). KSP
+  warm-start (`ksp_nonzero_initial_guess=True`) is on by default and reduces
+  iters from baseline ~6 to 1-2 once the solution stabilizes.
+- 30-section cylinder_cone+simplify_pt3d trips a separate gmsh failure
+  (`HXT 3D mesh failed: duplicate facets` from coincident cylinder caps);
+  polygonal_prism doesn't have this issue.
