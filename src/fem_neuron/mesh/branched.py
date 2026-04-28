@@ -36,6 +36,7 @@ import gmsh
 from fem_neuron.mesh.cylinder import (
     TAG_ICS, TAG_ECS, TAG_OUTER, TAG_MEMBRANE,
 )
+from fem_neuron.mesh._primitives import add_segment_primitive
 
 
 @dataclass(frozen=True)
@@ -251,33 +252,28 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     try:
         gmsh.model.add("branched_cell")
 
-        # Build per-segment primitives — cylinders where adjacent pt3d
-        # diameters match (uniform), cones where they differ (tapered).
-        # M&S 1996 cells need cones for hillock/iseg and dendrite tips.
+        # Build per-segment primitives. Shape dispatched via config:
+        # - cylinder_cone (default): gmsh OCC addCylinder/addCone
+        # - polygonal_prism / swept_polygonal_prism: N-gon prisms via
+        #   ThruSections, sidesteps the periodic-surface failure on
+        #   dense reconstructions (M&S j7 et al.)
+        from fem_neuron.config import config as _fem_config
+        primitive_shape = _fem_config.mesh.primitive_shape
+        n_sides = _fem_config.mesh.cross_section_n
         cyl_tags: list[int] = []
         for sec_path in spec.sections:
             pts = sec_path.points_um
             diams = sec_path.diameters_um
             for i in range(pts.shape[0] - 1):
-                p0, p1 = pts[i], pts[i + 1]
-                d0, d1 = diams[i], diams[i + 1]
-                dx, dy, dz = p1 - p0
-                if dx == 0 and dy == 0 and dz == 0:
-                    continue   # zero-length segment, skip
-                if abs(d0 - d1) < 1e-9:
-                    tag = gmsh.model.occ.addCylinder(
-                        float(p0[0]), float(p0[1]), float(p0[2]),
-                        float(dx), float(dy), float(dz),
-                        float(d0) / 2.0,
-                    )
-                else:
-                    tag = gmsh.model.occ.addCone(
-                        float(p0[0]), float(p0[1]), float(p0[2]),
-                        float(dx), float(dy), float(dz),
-                        float(d0) / 2.0,  # r0 (start radius)
-                        float(d1) / 2.0,  # r1 (end radius)
-                    )
-                cyl_tags.append(tag)
+                tag = add_segment_primitive(
+                    gmsh,
+                    pts[i], pts[i + 1],
+                    float(diams[i]), float(diams[i + 1]),
+                    primitive_shape=primitive_shape,
+                    n_sides=n_sides,
+                )
+                if tag is not None:  # None = zero-length segment, skip
+                    cyl_tags.append(tag)
 
         if not cyl_tags:
             raise ValueError("No primitives generated — every section had zero length?")

@@ -938,6 +938,55 @@ class _HFacade:
                 diams = np.full(len(pts), float(s.diam))
             section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
+        # Bridge close-disconnected ICS components when configured. For each
+        # kept section with a parent, if its first pt3d is geometrically
+        # within `disconnected_ics_max_bridge_um` of (but not touching)
+        # the parent's pt3d at parent_x, synthesize a thin connector
+        # SectionPath. Beyond the threshold, leave the gap and let the
+        # mesher accept multi-component ICS (axial conduction is
+        # under-counted across the gap, but the cell still meshes).
+        bridge_threshold = _fem_config.mesh.disconnected_ics_max_bridge_um
+        if bridge_threshold > 0:
+            n_bridged = 0
+            for s in kept_sections:
+                parent = s._parent_section
+                if parent is None or parent in dropped_set:
+                    continue
+                if id(parent) not in extended_pt3d:
+                    continue
+                pt3d_self = extended_pt3d[id(s)]
+                if not pt3d_self:
+                    continue
+                head_self = np.array(pt3d_self[0][:3], dtype=np.float64)
+                # Parent's pt3d at parent_x — temporarily swap the parent's
+                # pt3d for its kept-extended polyline so _section_x_to_3d
+                # interpolates along the right polyline.
+                saved_pt3d = parent._pt3d
+                try:
+                    parent._pt3d = extended_pt3d[id(parent)]
+                    target_xyz = np.array(
+                        _section_x_to_3d(parent, s._parent_x), dtype=np.float64,
+                    )
+                finally:
+                    parent._pt3d = saved_pt3d
+                gap = float(np.linalg.norm(target_xyz - head_self))
+                # Skip if already touching (no bridge needed) or gap is
+                # beyond the user's "consider this close" threshold.
+                if gap < 1e-6 or gap > bridge_threshold:
+                    continue
+                d_bridge = min(float(parent.diam), float(s.diam))
+                section_paths.append(SectionPath(
+                    points_um=np.stack([target_xyz, head_self]),
+                    diameters_um=np.array([d_bridge, d_bridge]),
+                ))
+                n_bridged += 1
+            if n_bridged:
+                print(
+                    f"[fem_neuron.config.mesh] bridged {n_bridged} "
+                    f"close-disconnected ICS pairs (threshold "
+                    f"{bridge_threshold:g} µm)"
+                )
+
         # IClamp position: use the 3D coord of the section's chosen x
         if len(self._iclamps) > 1:
             raise NotImplementedError(
