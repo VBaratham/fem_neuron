@@ -272,7 +272,15 @@ def _emit_method_init(spec: MechSpec) -> str:
         lines.append("")
         lines.append("        # Translated INITIAL block (scalar-evaluated at v_init).")
         lines.append("        v = float(p.phi_m_init.value) * 1000.0  # V -> mV")
-        lines.append("        celsius = self.celsius")
+        # Bring every NMODL PARAMETER into local scope as `<name> =
+        # self.<name>` so translated expressions can reference them by
+        # bare name. ``celsius`` is special-cased (always in scope even
+        # when not declared as a PARAMETER).
+        declared_param_names = {p.name for p in spec.parameters}
+        if "celsius" not in declared_param_names:
+            lines.append("        celsius = self.celsius")
+        for p in spec.parameters:
+            lines.append(f"        {p.name} = self.{p.name}")
         # Local names (m, h, n) need to exist as scalars before
         # assignment. Translate the INITIAL body — it'll call rates(v)
         # then assign m=minf etc.

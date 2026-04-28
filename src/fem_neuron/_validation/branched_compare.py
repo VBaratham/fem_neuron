@@ -327,6 +327,15 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         problem.g_Cl_leak.value = 0.0
     elif scenario.mechanism == "hh":
         pass
+    elif scenario.mechanism == "custom":
+        # Heterogeneous / per-section dispatch path. Codegen-emitted
+        # IonicModels handle membrane currents themselves (NMODL leak
+        # blocks etc.), so cgx's built-in per-ion leak conductances
+        # must be zeroed — otherwise we double-count leak. Same as
+        # the passive case for the same reason.
+        problem.g_Na_leak.value = 0.0
+        problem.g_K_leak.value = 0.0
+        problem.g_Cl_leak.value = 0.0
     else:
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
     problem.set_initial_conditions()
