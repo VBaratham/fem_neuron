@@ -1041,7 +1041,11 @@ class _HFacade:
             # focal — most current would be sunk locally and only a
             # trickle reached the rest of the soma membrane.
             inj_radius_um=(
-                max(2.0, clamp._segment._section.diam) if clamp else 2.0
+                _fem_config.solver.iclamp_inj_radius_um
+                if _fem_config.solver.iclamp_inj_radius_um > 0
+                else (
+                    max(2.0, clamp._segment._section.diam) if clamp else 2.0
+                )
             ),
             iclamp_section_idx=_iclamp_section_index(
                 clamp, kept_sections, verbose=True,

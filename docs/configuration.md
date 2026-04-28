@@ -519,6 +519,8 @@ _Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/g
 | `reassemble_lhs_every` | `int` | `1` |  | Reassemble the LHS block matrix every N steps. cgx's bilinear form has time-varying coefficients (Nernst-Planck flux uses c_prev) but concentrations evolve slowly vs dt for typical scenarios — N>1 amortizes assembly cost. HH gating affects only the RHS, so this is safe for HH-only runs. 1 (default) = reassemble every step. |
 | `reuse_lhs_matrix` | `bool` | `False` |  | Reuse the step-1 LHS forever (== reassemble_lhs_every=∞). Right for passive cables; risky once concentrations drift. False (default) honors reassemble_lhs_every. |
 | `ksp_nonzero_initial_guess` | `bool` | `True` |  | KSP warm-start — feed previous step's solution as initial guess to the next step's KSP solve. Drops iterations dramatically once the solution stabilizes. True (default) matches cgx default. |
+| `iclamp_method` | `str` | `'neumann'` | choices: `'bulk_source'`, `'neumann'` | How IClamp current is injected into the FEM solve. 'bulk_source' sets ``problem.f_phi_i`` to a volumetric source in a small ICS region near the IClamp's 3D position. 'neumann' (default) places the current as a Neumann condition at the membrane facets of the IClamp's section, matching NEURON's 'current at a 1D node' semantics. |
+| `iclamp_inj_radius_um` | `float` | `0.0` |  | Injection sphere radius (µm) for the bulk_source IClamp. 0 = use the shim's heuristic ``max(2.0, sec.diam)``. Set explicitly to control how spatially focal the injection is. Ignored for neumann (which integrates over the whole gamma_tag's facets). |
 
 ### D. Codegen / NMODL (`config.codegen`)
 

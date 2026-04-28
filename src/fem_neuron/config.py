@@ -221,6 +221,7 @@ class SolverConfig(_OptionGroup):
     reuse_lhs_matrix: bool = False
     ksp_nonzero_initial_guess: bool = True
     iclamp_method: str = "neumann"
+    iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
 
     _CHOICES: ClassVar = {
         "iclamp_method": ("bulk_source", "neumann"),
@@ -262,14 +263,19 @@ class SolverConfig(_OptionGroup):
         ),
         "iclamp_method": (
             "How IClamp current is injected into the FEM solve. "
-            "'bulk_source' (legacy) sets ``problem.f_phi_i`` to a "
-            "volumetric source in a small ICS region near the IClamp's "
-            "3D position; undercounts V_m by ~10-20× at all scales and "
-            "loses signal-vs-noise above ~10 sections. 'neumann' "
-            "(default) places the current as a Neumann condition at "
-            "the membrane facets of the IClamp's section, matching "
-            "NEURON's 'current at a 1D node' semantics — avoids both "
-            "the magnitude bug and the conditioning issue."
+            "'bulk_source' sets ``problem.f_phi_i`` to a volumetric "
+            "source in a small ICS region near the IClamp's 3D "
+            "position. 'neumann' (default) places the current as a "
+            "Neumann condition at the membrane facets of the "
+            "IClamp's section, matching NEURON's 'current at a 1D "
+            "node' semantics."
+        ),
+        "iclamp_inj_radius_um": (
+            "Injection sphere radius (µm) for the bulk_source IClamp. "
+            "0 = use the shim's heuristic ``max(2.0, sec.diam)``. "
+            "Set explicitly to control how spatially focal the "
+            "injection is. Ignored for neumann (which integrates "
+            "over the whole gamma_tag's facets)."
         ),
     }
 
