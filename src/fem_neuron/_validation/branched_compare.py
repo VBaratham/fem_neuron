@@ -120,6 +120,12 @@ class BranchedScenario:
     # where many sections cluster in 3D).
     iclamp_section_idx: int = -1
 
+    # IClamp temporal envelope (ms). Default delay=0, dur=infinity =>
+    # IClamp on for the full simulation. NEURON's IClamp.delay/.dur
+    # are honored when the shim plumbs them through.
+    iclamp_delay_ms: float = 0.0
+    iclamp_dur_ms: float = float("inf")
+
     @property
     def g_leak_S_per_m2(self) -> float:
         return 1.0 / self.Rm_ohm_cm2 * 1e4
@@ -409,12 +415,15 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
                 problem,
                 gamma_tag=gamma_tag,
                 I_inj_nA=scenario.I_inj_nA,
+                delay_ms=scenario.iclamp_delay_ms,
+                dur_ms=scenario.iclamp_dur_ms,
             )
             if problem.mesh.comm.rank == 0:
                 print(
                     f"[branched IClamp] neumann at gamma_tag={diag['gamma_tag']}, "
                     f"area={diag['area_m2']*1e12:.1f} µm², "
-                    f"I_density={diag['I_density_A_per_m2']:.3e} A/m²",
+                    f"I_density={diag['I_density_A_per_m2']:.3e} A/m², "
+                    f"delay={diag['delay_ms']:.2f} ms, dur={diag['dur_ms']} ms",
                     flush=True,
                 )
         elif method == "bulk_source":

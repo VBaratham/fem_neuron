@@ -786,6 +786,10 @@ class _RecordingSolverKNPEMI:
         for i in range(1, n_steps + 1):
             t.value += float(dt.value)
 
+            # Honor IClamp delay/dur — toggle source values based on t.
+            from fem_neuron.mechanisms.iclamp_neumann import apply_iclamp_schedules
+            apply_iclamp_schedules(self.recorder.problem, float(t.value))
+
             if i == 1:
                 if s.direct_solver:
                     s.ksp.setOperators(s.A)

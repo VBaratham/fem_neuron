@@ -1046,6 +1046,8 @@ class _HFacade:
             iclamp_section_idx=_iclamp_section_index(
                 clamp, kept_sections, verbose=True,
             ),
+            iclamp_delay_ms=float(clamp.delay) if clamp else 0.0,
+            iclamp_dur_ms=float(clamp.dur) if clamp else float("inf"),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
         with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
