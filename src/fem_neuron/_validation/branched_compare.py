@@ -126,6 +126,18 @@ class BranchedScenario:
     iclamp_delay_ms: float = 0.0
     iclamp_dur_ms: float = float("inf")
 
+    # Multiple IClamps. When non-empty, iterated instead of the legacy
+    # scalar IClamp fields (I_inj_nA, inj_position_um, ...). Each entry
+    # is a dict with keys:
+    #   I_inj_nA (float)
+    #   section_idx (int)        # for neumann path
+    #   inj_position_um (tuple)  # for bulk_source path
+    #   inj_radius_um (float)
+    #   delay_ms (float)
+    #   dur_ms (float)
+    # When empty, falls back to the single-IClamp scalar fields above.
+    iclamps: tuple = ()
+
     @property
     def g_leak_S_per_m2(self) -> float:
         return 1.0 / self.Rm_ohm_cm2 * 1e4
@@ -373,83 +385,100 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         raise ValueError(f"Unknown mechanism: {scenario.mechanism!r}")
     problem.set_initial_conditions()
 
-    # IClamp: dispatch on config.solver.iclamp_method.
-    if scenario.I_inj_nA != 0.0 and scenario.inj_position_um is not None:
+    # IClamp setup. Iterates over a list of per-IClamp specs:
+    # - if scenario.iclamps is non-empty (multi-IClamp from shim), use that
+    # - else if scenario.I_inj_nA is non-zero, treat the scalar fields as
+    #   one IClamp (legacy single-IClamp path)
+    # - else no IClamp
+    if scenario.iclamps:
+        iclamp_specs = list(scenario.iclamps)
+    elif scenario.I_inj_nA != 0.0 and scenario.inj_position_um is not None:
+        iclamp_specs = [{
+            "I_inj_nA": scenario.I_inj_nA,
+            "section_idx": scenario.iclamp_section_idx,
+            "inj_position_um": scenario.inj_position_um,
+            "inj_radius_um": scenario.inj_radius_um,
+            "delay_ms": scenario.iclamp_delay_ms,
+            "dur_ms": scenario.iclamp_dur_ms,
+        }]
+    else:
+        iclamp_specs = []
+
+    if iclamp_specs:
         method = _fem_config.solver.iclamp_method
-        if method == "neumann":
-            from fem_neuron.mechanisms.iclamp_neumann import (
-                apply_iclamp_at_membrane,
-            )
-            from fem_neuron.mesh.branched import TAG_MEMBRANE, TAG_MEMBRANE_BASE
-            # Pick the gamma_tag to inject on. For per-section dispatch:
-            # prefer the explicit `iclamp_section_idx` from the shim;
-            # fall back to closest-centroid matching against
-            # `inj_position_um`. The closest-centroid path works on
-            # small synthetic tests but BREAKS on real cell
-            # reconstructions where many sections cluster in 3D — on
-            # M&S j7 it picked a thin dendrite instead of soma.
-            if scenario.per_section_mechanisms:
-                if scenario.iclamp_section_idx >= 0:
-                    gamma_tag = TAG_MEMBRANE_BASE + scenario.iclamp_section_idx
-                    if problem.mesh.comm.rank == 0:
-                        print(
-                            f"[branched IClamp] using shim iclamp_section_idx="
-                            f"{scenario.iclamp_section_idx} → gamma_tag={gamma_tag}",
-                            flush=True,
+        from fem_neuron.mesh.branched import TAG_MEMBRANE, TAG_MEMBRANE_BASE
+        for k, spec in enumerate(iclamp_specs):
+            if method == "neumann":
+                from fem_neuron.mechanisms.iclamp_neumann import (
+                    apply_iclamp_at_membrane,
+                )
+                # Pick the gamma_tag. For per-section dispatch, prefer
+                # the explicit section_idx; fall back to closest-centroid
+                # against inj_position_um. For legacy single-mech path,
+                # just use TAG_MEMBRANE.
+                if scenario.per_section_mechanisms:
+                    section_idx = int(spec.get("section_idx", -1))
+                    if section_idx >= 0:
+                        gamma_tag = TAG_MEMBRANE_BASE + section_idx
+                    else:
+                        inj_xyz = np.asarray(
+                            spec["inj_position_um"], dtype=np.float64
                         )
+                        best_idx = 0
+                        best_d2 = np.inf
+                        for i, sec_path in enumerate(scenario.sections):
+                            pts = sec_path.points_um
+                            d2 = float(np.sum(
+                                (pts.mean(axis=0) - inj_xyz) ** 2
+                            ))
+                            if d2 < best_d2:
+                                best_d2 = d2
+                                best_idx = i
+                        gamma_tag = TAG_MEMBRANE_BASE + best_idx
                 else:
-                    inj_xyz = np.asarray(scenario.inj_position_um, dtype=np.float64)
-                    best_idx = None
-                    best_d2 = np.inf
-                    for i, sec_path in enumerate(scenario.sections):
-                        pts = sec_path.points_um
-                        centroid = pts.mean(axis=0)
-                        d2 = float(np.sum((centroid - inj_xyz) ** 2))
-                        if d2 < best_d2:
-                            best_d2 = d2
-                            best_idx = i
-                    gamma_tag = TAG_MEMBRANE_BASE + best_idx
+                    gamma_tag = TAG_MEMBRANE
+                diag = apply_iclamp_at_membrane(
+                    problem,
+                    gamma_tag=gamma_tag,
+                    I_inj_nA=float(spec["I_inj_nA"]),
+                    delay_ms=float(spec.get("delay_ms", 0.0)),
+                    dur_ms=float(spec.get("dur_ms", float("inf"))),
+                )
+                if problem.mesh.comm.rank == 0:
+                    print(
+                        f"[branched IClamp #{k}] neumann gamma_tag="
+                        f"{diag['gamma_tag']}, area={diag['area_m2']*1e12:.1f} µm², "
+                        f"I_density={diag['I_density_A_per_m2']:.3e} A/m², "
+                        f"delay={diag['delay_ms']:.2f} ms, dur={diag['dur_ms']} ms",
+                        flush=True,
+                    )
+            elif method == "bulk_source":
+                inj_xyz_m = (
+                    np.asarray(spec["inj_position_um"], dtype=np.float64) * 1e-6
+                )
+                inj_r_m2 = (float(spec["inj_radius_um"]) * 1e-6) ** 2
+
+                def predicate(coords, _xyz=inj_xyz_m, _r2=inj_r_m2):
+                    d2 = (
+                        (coords[0] - _xyz[0]) ** 2
+                        + (coords[1] - _xyz[1]) ** 2
+                        + (coords[2] - _xyz[2]) ** 2
+                    )
+                    return d2 <= _r2
+
+                diag = apply_intracellular_current_injection(
+                    problem, region_predicate=predicate,
+                    I_inj_nA=float(spec["I_inj_nA"]),
+                )
+                if problem.mesh.comm.rank == 0:
+                    print(
+                        f"[branched IClamp #{k}] bulk-source: {diag['n_cells']} ICS cells, "
+                        f"V={diag['volume_m3']*1e18:.1f} µm³, "
+                        f"f_phi_i={diag['f_phi_i_value']:.3e}",
+                        flush=True,
+                    )
             else:
-                gamma_tag = TAG_MEMBRANE
-            diag = apply_iclamp_at_membrane(
-                problem,
-                gamma_tag=gamma_tag,
-                I_inj_nA=scenario.I_inj_nA,
-                delay_ms=scenario.iclamp_delay_ms,
-                dur_ms=scenario.iclamp_dur_ms,
-            )
-            if problem.mesh.comm.rank == 0:
-                print(
-                    f"[branched IClamp] neumann at gamma_tag={diag['gamma_tag']}, "
-                    f"area={diag['area_m2']*1e12:.1f} µm², "
-                    f"I_density={diag['I_density_A_per_m2']:.3e} A/m², "
-                    f"delay={diag['delay_ms']:.2f} ms, dur={diag['dur_ms']} ms",
-                    flush=True,
-                )
-        elif method == "bulk_source":
-            inj_xyz_m = np.asarray(scenario.inj_position_um, dtype=np.float64) * 1e-6
-            inj_r_m2 = (scenario.inj_radius_um * 1e-6) ** 2
-
-            def predicate(coords):
-                d2 = (
-                    (coords[0] - inj_xyz_m[0]) ** 2
-                    + (coords[1] - inj_xyz_m[1]) ** 2
-                    + (coords[2] - inj_xyz_m[2]) ** 2
-                )
-                return d2 <= inj_r_m2
-
-            diag = apply_intracellular_current_injection(
-                problem, region_predicate=predicate, I_inj_nA=scenario.I_inj_nA,
-            )
-            if problem.mesh.comm.rank == 0:
-                print(
-                    f"[branched IClamp] bulk-source: {diag['n_cells']} ICS cells, "
-                    f"V={diag['volume_m3']*1e18:.1f} µm³, "
-                    f"f_phi_i={diag['f_phi_i_value']:.3e}",
-                    flush=True,
-                )
-        else:
-            raise ValueError(f"Unknown iclamp_method: {method!r}")
+                raise ValueError(f"Unknown iclamp_method: {method!r}")
 
     if scenario.per_section_mechanisms:
         # Per-section dispatch — one IonicModel instance per (section,

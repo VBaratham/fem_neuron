@@ -994,15 +994,33 @@ class _HFacade:
                     f"{bridge_threshold:g} µm)"
                 )
 
-        # IClamp position: use the 3D coord of the section's chosen x
-        if len(self._iclamps) > 1:
-            raise NotImplementedError(
-                f"Only one IClamp per simulation is supported; got {len(self._iclamps)}."
-            )
+        # IClamp positions: build per-IClamp specs (multi-IClamp support).
+        # Each clamp carries (section, x, amp, delay, dur); we map each to
+        # an iclamps entry consumed by branched_compare's IClamp loop.
+        iclamps_specs = []
+        for clmp in self._iclamps:
+            sec = clmp._segment._section
+            iclamps_specs.append({
+                "I_inj_nA": float(clmp.amp),
+                "section_idx": _iclamp_section_index(
+                    clmp, kept_sections, verbose=True,
+                ),
+                "inj_position_um": _section_x_to_3d(sec, clmp._segment.x),
+                "inj_radius_um": (
+                    _fem_config.solver.iclamp_inj_radius_um
+                    if _fem_config.solver.iclamp_inj_radius_um > 0
+                    else max(2.0, sec.diam)
+                ),
+                "delay_ms": float(clmp.delay),
+                "dur_ms": float(clmp.dur) if clmp.dur > 0 else float("inf"),
+            })
+        # Legacy single-IClamp scalar fields (used when iclamps_specs is
+        # empty or has exactly one entry — the scenario builder still
+        # populates them for backward compat with non-shim drivers).
         clamp = self._iclamps[0] if self._iclamps else None
-        inj_xyz = None
-        if clamp is not None:
-            inj_xyz = _section_x_to_3d(clamp._segment._section, clamp._segment.x)
+        inj_xyz = (
+            iclamps_specs[0]["inj_position_um"] if iclamps_specs else None
+        )
 
         # Vector(_ref_v) → 3D positions
         v_refs = [v._target for v in self._vectors if isinstance(v._target, _RefV)]
@@ -1047,11 +1065,16 @@ class _HFacade:
                     max(2.0, clamp._segment._section.diam) if clamp else 2.0
                 )
             ),
-            iclamp_section_idx=_iclamp_section_index(
-                clamp, kept_sections, verbose=True,
+            iclamp_section_idx=(
+                iclamps_specs[0]["section_idx"] if iclamps_specs else -1
             ),
-            iclamp_delay_ms=float(clamp.delay) if clamp else 0.0,
-            iclamp_dur_ms=float(clamp.dur) if clamp else float("inf"),
+            iclamp_delay_ms=(
+                iclamps_specs[0]["delay_ms"] if iclamps_specs else 0.0
+            ),
+            iclamp_dur_ms=(
+                iclamps_specs[0]["dur_ms"] if iclamps_specs else float("inf")
+            ),
+            iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
         with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
