@@ -869,6 +869,58 @@ class _HFacade:
         # the mesher to emit per-section physical groups.
         all_mech_sets = [s._mechanisms for s in self._sections]
         all_uniform = all(s == ref._mechanisms for s in all_mech_sets)
+        # Drop sections too short to mesh and merge their geometric
+        # extent into the kept ancestor's pt3d polyline. M&S 1996
+        # has e.g. `leakyseal` with L=0.1 µm, which is well below
+        # h_membrane (default 1.5 µm); gmsh either fails or produces
+        # sliver tets at that scale. Skipping alone leaves 3D gaps;
+        # merging extends the parent's polyline so geometry stays
+        # continuous and the dropped section's children attach at
+        # the parent's (extended) endpoint.
+        h_threshold_um = 1.5  # tied to default graded_h_membrane_um
+        dropped_set = {s for s in self._sections if s.L < h_threshold_um}
+        kept_sections = [s for s in self._sections if s not in dropped_set]
+        if not kept_sections:
+            raise RuntimeError(
+                f"All sections were below the {h_threshold_um}-µm mesh threshold; "
+                "nothing to mesh."
+            )
+
+        def _kept_ancestor(s):
+            cur = s._parent_section
+            while cur is not None and cur in dropped_set:
+                cur = cur._parent_section
+            return cur
+
+        # Build extended pt3d per kept section (originals + any dropped
+        # descendants' terminal points). Sort dropped descendants by
+        # parent_x so the resulting polyline traces in geometric order.
+        extended_pt3d: dict[int, list[tuple[float, float, float, float]]] = {
+            id(s): list(s._pt3d) for s in kept_sections
+        }
+        appended_to: dict[int, list[tuple[float, "_Section"]]] = {
+            id(s): [] for s in kept_sections
+        }
+        for d in dropped_set:
+            anc = _kept_ancestor(d)
+            if anc is None or not d._pt3d:
+                continue  # root or empty pt3d — nothing meaningful to merge
+            appended_to[id(anc)].append((float(d._parent_x), d))
+        for anc_id, items in appended_to.items():
+            for _, d in sorted(items, key=lambda kv: kv[0]):
+                extended_pt3d[anc_id].append(d._pt3d[-1])
+
+        if dropped_set:
+            import warnings
+            sample = sorted(d.name for d in dropped_set)[:5]
+            warnings.warn(
+                f"{len(dropped_set)} sections with L < {h_threshold_um} µm "
+                f"merged into parents (mesh resolution can't resolve them). "
+                f"Their mechanisms are absorbed into the parent's domain. "
+                f"Examples: {sample}{'…' if len(dropped_set) > 5 else ''}",
+                stacklevel=2,
+            )
+
         per_section_mechanisms: tuple = ()
         if all_uniform and len(ref._mechanisms) == 1:
             mech_name = next(iter(ref._mechanisms))
@@ -877,20 +929,22 @@ class _HFacade:
             )
         else:
             # Heterogeneous (or multi-mech-per-section) → per-section path.
+            # Only kept sections get an entry; dropped sections' mechs
+            # were too geometrically small to represent in the FEM.
             mechanism = "custom"
             per_section_mechanisms = tuple(
                 tuple(_build_multi_mech_class_list(s, self._mech_registry))
-                for s in self._sections
+                for s in kept_sections
             )
 
-        # Build SectionPath list from shim sections' pt3d. Each pt3d
-        # entry is (x, y, z, diam) — pull both polyline coords AND
-        # per-point diameters so tapered sections produce cones in the
-        # mesher (M&S hillock/iseg, dendrite tips, etc.).
+        # Build SectionPath list from kept sections' (extended) pt3d.
         section_paths = []
-        for s in self._sections:
-            pts = np.asarray([(p[0], p[1], p[2]) for p in s._pt3d], dtype=np.float64)
-            diams = np.asarray([p[3] for p in s._pt3d], dtype=np.float64)
+        for s in kept_sections:
+            pt3d_list = extended_pt3d[id(s)]
+            pts = np.asarray(
+                [(p[0], p[1], p[2]) for p in pt3d_list], dtype=np.float64,
+            )
+            diams = np.asarray([p[3] for p in pt3d_list], dtype=np.float64)
             # Sections without explicit pt3d diameters fall back to
             # `sec.diam` for all points (matches NEURON's behavior when
             # pt3dadd wasn't called).
