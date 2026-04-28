@@ -226,7 +226,16 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     if not already:
         gmsh.initialize()
     gmsh.clear()
-    gmsh.option.setNumber("General.Terminal", 0)
+    # On big morphologies, gmsh's own progress logs are useful — bump
+    # the Terminal verbosity so we see "Meshing 3D..." live.
+    gmsh.option.setNumber("General.Terminal", 1)
+    import time as _time
+    _t_phase = _time.time()
+    def _phase(msg):
+        nonlocal _t_phase
+        now = _time.time()
+        print(f"[branched mesh phase] +{now - _t_phase:.1f}s  {msg}", flush=True)
+        _t_phase = now
     gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
@@ -251,6 +260,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     gmsh.option.setNumber("Mesh.Algorithm3D", 10)
     try:
         gmsh.model.add("branched_cell")
+        _phase(f"start: {len(spec.sections)} sections")
 
         # Build per-segment primitives. Shape dispatched via config:
         # - cylinder_cone (default): gmsh OCC addCylinder/addCone
@@ -269,6 +279,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         from fem_neuron.config import config as _fem_config
         primitive_shape = _fem_config.mesh.primitive_shape
         n_sides = _fem_config.mesh.cross_section_n
+        _phase(f"primitive_shape={primitive_shape!r}, n_sides={n_sides}")
         per_section_segment_tags: list[list[int]] = []
         for sec_path in spec.sections:
             pts = sec_path.points_um
@@ -285,6 +296,8 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
                 if tag is not None:  # None = zero-length segment, skip
                     sec_tags.append(tag)
             per_section_segment_tags.append(sec_tags)
+        n_segments = sum(len(t) for t in per_section_segment_tags)
+        _phase(f"built {n_segments} segment primitives")
 
         # Intra-section pre-fuse — turn each section's segment list into
         # a single solid. For sections with one segment, no fuse is needed.
@@ -310,6 +323,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             # fuse; the multi-component-ICS path downstream will absorb
             # any residual disconnections.
             per_section_solid_tags.extend(sec_solids)
+        _phase(f"intra-section pre-fuse: {len(per_section_solid_tags)} solids")
 
         if not per_section_solid_tags:
             raise ValueError(
@@ -331,6 +345,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             ics_tags_pre_frag = [t for dim, t in fused if dim == 3]
             if not ics_tags_pre_frag:
                 raise RuntimeError(f"gmsh.fuse produced no 3D output: {fused}")
+        _phase(f"global fuse: {len(ics_tags_pre_frag)} ICS components")
 
         # Outer box
         Bx_lo, By_lo, Bz_lo = box_min
@@ -347,6 +362,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             [(3, t) for t in ics_tags_pre_frag],
         )
         gmsh.model.occ.synchronize()
+        _phase(f"box fragment: {sum(1 for d, _ in frags if d == 3)} 3D pieces")
 
         # All 3D outputs after fragment are either ICS components or the
         # single ECS. The ECS is the LARGEST by mass (it surrounds the
@@ -404,10 +420,13 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         gmsh.model.mesh.field.setNumber(f_th, "DistMax", grade_d)
         gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 1)
         gmsh.model.mesh.field.setAsBackgroundMesh(f_th)
+        _phase("size field set; entering 3D mesh generate")
 
         gmsh.model.mesh.generate(3)
+        _phase("3D mesh generated")
         if spec.optimize_netgen:
             gmsh.model.mesh.optimize("Netgen")
+            _phase("Netgen optimize done")
 
         gmsh.write(str(msh_path))
         n_segments = sum(len(t) for t in per_section_segment_tags)

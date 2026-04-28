@@ -82,6 +82,7 @@ class MeshConfig(_OptionGroup):
     short_section_threshold_um: float = 1.5
     short_section_handling: str = "merge_into_parent"
     disconnected_ics_max_bridge_um: float = 0.0
+    simplify_pt3d_polyline: bool = False
     h_membrane_um: float = 1.5
     h_outer_um: float = 80.0
     grade_distance_um: float | None = None
@@ -136,6 +137,15 @@ class MeshConfig(_OptionGroup):
             "this distance, insert a thin bridge cone. 0.0 disables "
             "bridging (today's default; multi-component ICS is "
             "accepted but axial conduction undercounts across gaps)."
+        ),
+        "simplify_pt3d_polyline": (
+            "When True, each section's pt3d polyline is reduced to "
+            "just first + last points before meshing — one prism "
+            "segment per section instead of N. Loses curvature detail "
+            "in curved dendrites but cuts segment count by ~10-20× on "
+            "real reconstructions, enabling polygonal_prism on real "
+            "cells (M&S j7) within practical wall clock. Use when "
+            "shape detail matters less than V_m / V_e fidelity."
         ),
         "h_membrane_um": (
             "Target tetrahedron edge length near the membrane (gmsh "

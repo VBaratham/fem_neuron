@@ -924,6 +924,10 @@ class _HFacade:
             )
 
         # Build SectionPath list from kept sections' (extended) pt3d.
+        # Optionally simplify each polyline to its first + last points
+        # — drastically cuts segment count on real reconstructions
+        # at the cost of curvature detail (config.mesh.simplify_pt3d_polyline).
+        simplify_pt3d = _fem_config.mesh.simplify_pt3d_polyline
         section_paths = []
         for s in kept_sections:
             pt3d_list = extended_pt3d[id(s)]
@@ -936,6 +940,9 @@ class _HFacade:
             # pt3dadd wasn't called).
             if (diams <= 0).any() or len(diams) == 0:
                 diams = np.full(len(pts), float(s.diam))
+            if simplify_pt3d and pts.shape[0] > 2:
+                pts = np.stack([pts[0], pts[-1]])
+                diams = np.array([diams[0], diams[-1]])
             section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
         # Bridge close-disconnected ICS components when configured. For each
