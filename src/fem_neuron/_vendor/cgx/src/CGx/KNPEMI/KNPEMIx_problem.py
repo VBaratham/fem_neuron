@@ -599,24 +599,26 @@ class ProblemKNPEMI(MixedDimensionalProblem):
             J_phi_i += z*Ji
             J_phi_e += z*Je
 
-            # A couple of useful constants
-            C_i = alpha_i(i_res) * C_M / (F*z)
-            C_e = alpha_e(e_res) * C_M / (F*z)
-
-            # Weak form - equation for k_i
+            # Weak form — volumetric ion-concentration eqns (no C_M).
             a += ki*vki*dxi - dt * inner(Ji, grad(vki)) * dxi
-            a += i_sign * C_i * inner(phi_i(i_res) - phi_e(e_res), vki(i_res)) * dS
             L += ki_prev*vki*dxi
-            
-            # Weak form - equation for k_e
             a += ke*vke*dxe - dt * inner(Je, grad(vke)) * dxe
-            a += e_sign * C_e * inner(phi_i(i_res) - phi_e(e_res), vke(e_res)) * dS 
             L += ke_prev*vke*dxe
 
-            # Ionic channels
+            # fem_neuron patch: capacitive-coupling and ionic-channel
+            # source terms split into per-gamma_tag integrals so the
+            # per-membrane-tag capacitance (`self._C_M_for(tag)`) picks
+            # up the right value per section. Previously a single
+            # `C_M * ... * dS(all_tags)` integral with C_M = self.C_M.
+            # Equivalent when all tags share the global C_M; differs
+            # only when `set_C_M_per_tag` overrides specific tags
+            # (e.g. M&S myelinated axon vs unmyelinated soma).
             for gamma_tag in self.gamma_tags:
-                L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
-                L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
+                C_M_tag = self._C_M_for(gamma_tag)
+                a += i_sign * (alpha_i(i_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vki(i_res)) * dS(gamma_tag)
+                a += e_sign * (alpha_e(e_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vke(e_res)) * dS(gamma_tag)
+                L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M_tag*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
+                L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M_tag*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
 
             # Source terms
             L += dt * inner(ion['f_i'], vki) * dxi
@@ -651,12 +653,15 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # side notation as cosmetic — but the symmetric form is more
         # internally coherent and future-proof against UFL/multiphenicsx
         # interpretation changes.
-        a += i_sign * C_M/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS
-        a += e_sign * C_M/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS
-
+        # Per-tag capacitive trace and ionic-channel source. Was:
+        #   a += C_M/F * (...) * dS  (over all gamma_tags)
+        # Splitting per-tag so `_C_M_for(tag)` resolves per-section.
         for gamma_tag in self.gamma_tags:
-            L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
-            L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
+            C_M_tag = self._C_M_for(gamma_tag)
+            a += i_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS(gamma_tag)
+            a += e_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS(gamma_tag)
+            L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
+            L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
 
         # fem_neuron patch: bulk current-density source terms (A/m^3) for
         # ICS/ECS volumes. Parallels the MMS f_phi_i/f_phi_e but available
@@ -757,8 +762,11 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # Add flux contributions to weak form equations
         P -= dt * inner(J_phi_i, grad(vphi_i)) * dxi
         P -= dt * inner(J_phi_e, grad(vphi_e)) * dxe
-        P -= (C_M/F) * inner(phi_i(i_res), vphi_i(i_res)) * dS
-        P -= (C_M/F) * inner(phi_e(e_res), vphi_e(e_res)) * dS        
+        # Per-tag preconditioner trace, parallels the bilinear form above.
+        for gamma_tag in self.gamma_tags:
+            C_M_tag = self._C_M_for(gamma_tag)
+            P -= (C_M_tag/F) * inner(phi_i(i_res), vphi_i(i_res)) * dS(gamma_tag)
+            P -= (C_M_tag/F) * inner(phi_e(e_res), vphi_e(e_res)) * dS(gamma_tag)
 
         # Create block preconditioner matrix
         P = ufl.extract_blocks(P)
@@ -933,6 +941,14 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         """ Set default class variables. """
         # Physical parameters
         self.C_M = Constant(self.mesh, dfx.default_scalar_type(self.C_M_value))  # Capacitance [F / m^2]
+        # Per-membrane-tag override of C_M, used when the membrane has
+        # heterogeneous capacitance (M&S 1996's myelinated axon segments
+        # have cm = 0.04 µF/cm² vs 1.0 elsewhere). Defaults to all
+        # gamma_tags mapping to the global C_M Constant; users can
+        # populate via set_C_M_per_tag() after `__init__` completes.
+        # The variational form integrates `C_M_by_tag[tag] * ... * dS(tag)`
+        # per gamma_tag instead of `C_M * ... * dS(all tags)`.
+        self.C_M_by_tag: dict = {}  # filled in by set_C_M_per_tag
         self.T   = Constant(self.mesh, dfx.default_scalar_type(self.T_value))   # Temperature [K]
         self.F   = Constant(self.mesh, dfx.default_scalar_type(self.F_value)) # Faraday's constant [C/mol]
         self.R   = Constant(self.mesh, dfx.default_scalar_type(self.R_value)) # Gas constant [J/(K*mol)]
@@ -1009,7 +1025,27 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         self.K  = {'name':'K', 'g_leak':self.g_K_leak,  'g_leak_g':self.g_K_leak_g, 'Di':self.D_K,  'De':self.D_K,  'ki_init':self.K_i_init,  'ke_init':self.K_e_init,  'ki_init_n' : self.K_i_n_init, 'ki_init_g' : self.K_i_g_init,  'z':Constant(self.mesh, 1.0),  'f_e': self.K_e_f,  'f_i':self.K_i_f}
         self.Cl = {'name':'Cl', 'g_leak':self.g_Cl_leak, 'g_leak_g':self.g_Cl_leak_g, 'Di':self.D_Cl, 'De':self.D_Cl, 'ki_init':self.Cl_i_init, 'ke_init':self.Cl_e_init,  'ki_init_n' : self.Cl_i_n_init, 'ki_init_g' : self.Cl_i_g_init, 'z':Constant(self.mesh, -1.0), 'f_e': self.Cl_e_f, 'f_i':self.Cl_i_f}
         self.ion_list = [self.Na, self.K, self.Cl]
-        self.N_ions   = len(self.ion_list) 
+        self.N_ions   = len(self.ion_list)
+
+    def set_C_M_per_tag(self, by_tag: dict) -> None:
+        """fem_neuron patch: override per-membrane-tag capacitance (F/m²).
+
+        `by_tag` maps gamma_tag (int) → cm in F/m². Each entry becomes
+        a `Constant` on the mesh that the variational form picks up
+        when integrating over `dS(tag)`. Tags not in the dict fall back
+        to the global `self.C_M`. Call this BEFORE
+        `setup_variational_form()`.
+        """
+        self.C_M_by_tag = {
+            int(tag): Constant(self.mesh, dfx.default_scalar_type(float(value)))
+            for tag, value in by_tag.items()
+        }
+
+    def _C_M_for(self, gamma_tag):
+        """fem_neuron patch: return the C_M Constant for `gamma_tag`,
+        falling back to the global `self.C_M` if no per-tag override
+        is registered."""
+        return self.C_M_by_tag.get(int(gamma_tag), self.C_M)
 
     # Class settings
     # Mesh unit conversion factor

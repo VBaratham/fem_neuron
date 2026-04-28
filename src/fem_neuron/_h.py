@@ -836,30 +836,15 @@ class _HFacade:
             BranchedScenario, run_fem_branched,
         )
 
-        # Branched cells: cgx's FEM solver uses single Ra and cm
-        # constants (they appear in the bilinear form as
-        # `1/Ra * grad(phi_i)·grad(vphi_i)` and `cm * dphi_m/dt`).
-        # Per-section variation (e.g. M&S's myelinated axon has lower
-        # cm) would need cgx to take them as Functions instead of
-        # Constants — non-trivial refactor of vendored cgx. For now:
-        # use the first section's values uniformly and warn loudly if
-        # other sections disagree. Diameter variation IS supported via
-        # cones in the mesher.
+        # Branched cells: per-section `cm` flows through cgx as a
+        # per-gamma_tag override (M&S myelinated axon: cm=0.04 µF/cm²;
+        # soma+dendrites: cm=1.0). `Ra` is NOT used by cgx's KNP-EMI
+        # solve — cgx derives intracellular axial conductance from
+        # per-ion diffusivities via Nernst-Einstein, not a single
+        # bulk Ra. So per-section Ra variation is silently a no-op
+        # on the FEM side; NEURON-side comparison runs still honor
+        # `sec.Ra` (NEURON's 1D-cable convention).
         ref = self._sections[0]
-        ra_outliers = [s.name for s in self._sections[1:] if abs(s.Ra - ref.Ra) > 1e-9]
-        cm_outliers = [s.name for s in self._sections[1:] if abs(s.cm - ref.cm) > 1e-9]
-        if ra_outliers or cm_outliers:
-            import warnings
-            warnings.warn(
-                f"Per-section Ra/cm variation: {len(ra_outliers)} "
-                f"sections with non-default Ra, {len(cm_outliers)} with "
-                f"non-default cm. FEM solver uses {ref.name!r}'s values "
-                f"(Ra={ref.Ra} Ω·cm, cm={ref.cm} µF/cm²) for the whole "
-                f"cell. M&S myelin / per-section biophysics is "
-                f"approximated; faithful per-section Ra/cm needs cgx "
-                f"refactor (not yet implemented).",
-                stacklevel=2,
-            )
 
         # Decide between legacy single-mech dispatch (one IonicModel for
         # the whole membrane) and per-section dispatch (each section gets
@@ -970,6 +955,13 @@ class _HFacade:
             sample_xyz.append(_section_x_to_3d(sec, r.x))
 
         Rm_ohm_cm2 = 1.0 / ref._pas_g if ref._pas_g > 0 else float("inf")
+        # Per-section cm in µF/cm². Aligned with kept_sections so the
+        # downstream gamma_tag mapping (TAG_MEMBRANE_BASE + i) picks up
+        # the right value per section. Empty when all sections share
+        # ref.cm (cgx falls back to its single C_M Constant).
+        per_section_cm: tuple[float, ...] = ()
+        if any(abs(s.cm - ref.cm) > 1e-9 for s in kept_sections):
+            per_section_cm = tuple(float(s.cm) for s in kept_sections)
         scen = BranchedScenario(
             sections=section_paths,
             Ra_ohm_cm=ref.Ra,
@@ -981,6 +973,7 @@ class _HFacade:
             dt_ms=self.dt,
             mechanism=mechanism,
             per_section_mechanisms=per_section_mechanisms,
+            per_section_cm_uF_cm2=per_section_cm,
             I_inj_nA=clamp.amp if clamp else 0.0,
             inj_position_um=inj_xyz,
             inj_radius_um=max(2.0, ref.diam),

@@ -101,6 +101,13 @@ class BranchedScenario:
     # mech applies to every section's membrane uniformly.
     per_section_mechanisms: tuple[tuple[tuple[type, dict], ...], ...] = ()
 
+    # Per-section membrane capacitance (µF/cm²). When set, each section's
+    # cm is plumbed through to cgx as a per-membrane-tag override so the
+    # FEM solve uses the correct cm per-section. Required for M&S
+    # myelinated-axon biophysics (cm = 0.04 µF/cm² for myelin sections,
+    # 1.0 elsewhere). Default empty → uniform `Cm_uF_cm2` everywhere.
+    per_section_cm_uF_cm2: tuple[float, ...] = ()
+
     @property
     def g_leak_S_per_m2(self) -> float:
         return 1.0 / self.Rm_ohm_cm2 * 1e4
@@ -348,6 +355,20 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     problem.init_ionic_models(models)
     if any(hasattr(m, "update_gating_variables") for m in models):
         problem.gating_variables = True
+
+    # Per-section membrane capacitance, when supplied. Maps each
+    # section's gamma_tag (TAG_MEMBRANE_BASE + i) to its cm in F/m².
+    # cgx's variational form then uses the per-tag value in every C_M
+    # term. With per-section tags off, this dict is empty and cgx
+    # falls back to the global C_M Constant for all tags.
+    if scenario.per_section_cm_uF_cm2 and scenario.per_section_mechanisms:
+        from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
+        cm_by_tag = {
+            TAG_MEMBRANE_BASE + i: float(cm) * 1e-2  # µF/cm² → F/m²
+            for i, cm in enumerate(scenario.per_section_cm_uF_cm2)
+        }
+        problem.set_C_M_per_tag(cm_by_tag)
+
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
     if scenario.ksp_rtol is not None:
