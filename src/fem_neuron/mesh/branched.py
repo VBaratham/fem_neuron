@@ -236,6 +236,18 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     # "Identical points in triangulation". Bumping it lets the
     # 3D mesher perturb coincident vertices enough to triangulate.
     gmsh.option.setNumber("Mesh.RandomFactor", 1e-5)
+    # OCC repair options for thin / sliver / nearly-coincident
+    # geometry from real cell morphologies. Sew faces that should
+    # share boundaries; fix degenerate edges (zero-length / tiny
+    # arcs); fix small geometric issues OCC's import would otherwise
+    # propagate to the mesh.
+    gmsh.option.setNumber("Geometry.OCCSewFaces", 1)
+    gmsh.option.setNumber("Geometry.OCCFixDegenerated", 1)
+    gmsh.option.setNumber("Geometry.OCCFixSmallEdges", 1)
+    gmsh.option.setNumber("Geometry.OCCFixSmallFaces", 1)
+    # The HXT 3D mesher is faster + more robust on complex geometry
+    # than the default Delaunay. Pairs well with our graded sizing.
+    gmsh.option.setNumber("Mesh.Algorithm3D", 10)
     try:
         gmsh.model.add("branched_cell")
 
