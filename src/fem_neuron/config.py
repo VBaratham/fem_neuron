@@ -220,6 +220,11 @@ class SolverConfig(_OptionGroup):
     reassemble_lhs_every: int = 1
     reuse_lhs_matrix: bool = False
     ksp_nonzero_initial_guess: bool = True
+    iclamp_method: str = "neumann"
+
+    _CHOICES: ClassVar = {
+        "iclamp_method": ("bulk_source", "neumann"),
+    }
 
     _HELP: ClassVar = {
         "ksp_rtol": (
@@ -254,6 +259,17 @@ class SolverConfig(_OptionGroup):
             "guess to the next step's KSP solve. Drops iterations "
             "dramatically once the solution stabilizes. True (default) "
             "matches cgx default."
+        ),
+        "iclamp_method": (
+            "How IClamp current is injected into the FEM solve. "
+            "'bulk_source' (legacy) sets ``problem.f_phi_i`` to a "
+            "volumetric source in a small ICS region near the IClamp's "
+            "3D position; undercounts V_m by ~10-20× at all scales and "
+            "loses signal-vs-noise above ~10 sections. 'neumann' "
+            "(default) places the current as a Neumann condition at "
+            "the membrane facets of the IClamp's section, matching "
+            "NEURON's 'current at a 1D node' semantics — avoids both "
+            "the magnitude bug and the conditioning issue."
         ),
     }
 

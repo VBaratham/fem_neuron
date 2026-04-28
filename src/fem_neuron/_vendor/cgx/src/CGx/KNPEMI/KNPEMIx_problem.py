@@ -669,6 +669,18 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         L -= dt * inner(self.f_phi_i, vphi_i) * dxi
         L -= dt * inner(self.f_phi_e, vphi_e) * dxe
 
+        # fem_neuron patch: Neumann-style IClamp at membrane facets. Adds the
+        # current density (A/m²) to the membrane interface terms, parallel to
+        # how `I_ch` enters above (line 663-664) but with opposite sign because
+        # I_ch is OUTWARD-positive while NEURON's IClamp.amp is INWARD-positive.
+        # Diagnostic chain (`m5_diagnostic_passive.py`) shows the bulk-source
+        # path (f_phi_i) loses signal-vs-noise above ~10 sections; this
+        # boundary path keeps current at the membrane where the V_m response
+        # actually lives, sidestepping the conditioning issue.
+        for gamma_tag, I_density in self.iclamp_neumann_by_tag.items():
+            L += i_sign * dt * I_density / F * vphi_i(i_res) * dS(gamma_tag)
+            L += e_sign * dt * I_density / F * vphi_e(e_res) * dS(gamma_tag)
+
         if self.MMS_test:
             # Phi source terms
             L -= dt * inner(self.src_terms['f_phi_i'], vphi_i) * dxi # Equation for phi_i
@@ -1019,6 +1031,11 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # dolfinx Function before setup_variational_form().
         self.f_phi_i = Constant(self.mesh, dfx.default_scalar_type(0.0))
         self.f_phi_e = Constant(self.mesh, dfx.default_scalar_type(0.0))
+        # fem_neuron patch: Neumann-style IClamp at membrane facets. Maps
+        # gamma_tag → A/m² of injected current density. Populated by
+        # `set_iclamp_neumann_by_tag` BEFORE `setup_variational_form`.
+        # Empty by default (no Neumann IClamp).
+        self.iclamp_neumann_by_tag: dict = {}
 
         # Ion dictionaries and list
         self.Na = {'name':'Na','g_leak':self.g_Na_leak, 'g_leak_g':self.g_Na_leak_g, 'Di':self.D_Na, 'De':self.D_Na, 'ki_init':self.Na_i_init, 'ke_init':self.Na_e_init, 'ki_init_n' : self.Na_i_n_init, 'ki_init_g' : self.Na_i_g_init, 'z':Constant(self.mesh, 1.0),  'f_e': self.Na_e_f, 'f_i':self.Na_i_f}
@@ -1046,6 +1063,33 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         falling back to the global `self.C_M` if no per-tag override
         is registered."""
         return self.C_M_by_tag.get(int(gamma_tag), self.C_M)
+
+    def set_iclamp_neumann_by_tag(self, by_tag: dict) -> None:
+        """fem_neuron patch: register IClamp current density at membrane facets.
+
+        Replaces (or supplements) the bulk-source ``f_phi_i`` approach with a
+        Neumann condition on specific membrane gamma_tags. Maps directly to
+        NEURON's "current at a 1D node" semantics: the current enters at the
+        membrane (boundary between ICS and ECS), not via a volumetric source
+        in the bulk ICS.
+
+        Sign convention: positive ``I_density`` (A/m²) = INWARD current flowing
+        from ECS into ICS at that gamma_tag (matches NEURON's ``IClamp.amp``
+        sign convention). Internally we negate before adding to L because
+        cgx's variational form treats outward flow as positive I_ch.
+
+        Parameters
+        ----------
+        by_tag : dict[int, float]
+            ``gamma_tag → I_density (A/m²)``. Tags not in the dict get no
+            IClamp contribution. Use ``{}`` to clear all IClamps.
+
+        Must be called BEFORE ``setup_variational_form()``.
+        """
+        self.iclamp_neumann_by_tag = {
+            int(tag): Constant(self.mesh, dfx.default_scalar_type(float(value)))
+            for tag, value in by_tag.items()
+        }
 
     # Class settings
     # Mesh unit conversion factor
