@@ -225,7 +225,9 @@ def _emit_init_signature(spec: MechSpec) -> str:
         parts.append('nonspecific_carrier="Cl"')
     if "celsius" not in declared_param_names:
         parts.append("celsius=6.3")
-    parts.append("time_steps_ODE=25")
+    # Sentinel default — when caller doesn't pass an explicit value,
+    # the constructor body resolves to fem_neuron.config.solver.time_steps_ode.
+    parts.append("time_steps_ODE=None")
     return ", ".join(parts)
 
 
@@ -246,6 +248,10 @@ def _emit_init_body(spec: MechSpec) -> str:
     declared_param_names = {p.name for p in spec.parameters}
     if "celsius" not in declared_param_names:
         lines.append("self.celsius = float(celsius)")
+    # time_steps_ODE: if caller didn't set it, fall back to config.solver.
+    lines.append("if time_steps_ODE is None:")
+    lines.append("    from fem_neuron.config import config as _fc")
+    lines.append("    time_steps_ODE = _fc.solver.time_steps_ode")
     lines.append("self.time_steps_ODE = int(time_steps_ODE)")
     lines.append("self._dt_ode_s = problem.dt.value / self.time_steps_ODE")
     lines.append("self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms")
