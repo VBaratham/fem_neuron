@@ -1,5 +1,25 @@
 """LHS-stride calibration with direct solver on M&S j7 (or smaller cell).
 
+Calibration findings (2026-04-28, M&S j7, tstop=2ms, direct solver):
+
+  stride  wall(s)  run(s)   V_m final     ΔV_m vs N=1   speedup
+       1   1263    1262.3   -70.0205      +0.0000        1.00×
+       5    666     665.3   -70.0205      +0.0000        1.90×
+      10    591     590.3   -70.0205      -0.0000        2.14×
+      20    552     551.0   -70.0205      -0.0000        2.29×
+      50    537     536.0   -70.0205      +0.0000        2.35×
+
+V_m identical across all strides. Speedup plateaus around 2.3×;
+factorization cost floor is the back-substitution + RHS-only assembly.
+Stride=10 is a conservative pick (2.14× speedup, still tight LHS).
+
+Note: this calibration's tstop=2ms with M&S delay=5ms means IClamp
+never turned on during the run — it's pure timing comparison (LHS
+reuse with no source change). Real-world V_m drift from stride
+will need to be re-validated when IClamp is active and concentrations
+evolve from channel currents.
+
+
 Direct solver (MUMPS) refactors the LHS matrix every step by default
 (``reassemble_lhs_every=1``), which is the dominant per-step cost on
 real cells (~14-15 s/step on j7). Setting ``reassemble_lhs_every=N``
