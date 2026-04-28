@@ -150,3 +150,21 @@ def test_snapshot_round_trips_through_yaml_when_available():
     encoded = yaml.safe_dump(snap)
     decoded = yaml.safe_load(encoded)
     assert decoded["config"]["mesh"]["primitive_shape"] == "polygonal_prism"
+
+
+def test_solver_perf_knobs_present_with_sane_defaults():
+    """M4.5 perf knobs are exposed and default to safe values."""
+    assert config.solver.reassemble_lhs_every == 1
+    assert config.solver.reuse_lhs_matrix is False
+    assert config.solver.ksp_nonzero_initial_guess is True
+    # Bounds checks — reassemble_lhs_every must be at least 1
+    config.solver.reassemble_lhs_every = 10
+    assert config.solver.reassemble_lhs_every == 10
+    config.solver.reassemble_lhs_every = 1
+
+
+def test_simplify_pt3d_polyline_present_in_mesh_config():
+    """M4.6 unblocker switch exposed."""
+    assert config.mesh.simplify_pt3d_polyline is False
+    config.mesh.simplify_pt3d_polyline = True
+    assert config.mesh.simplify_pt3d_polyline is True

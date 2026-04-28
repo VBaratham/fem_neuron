@@ -1,0 +1,161 @@
+"""M4.5 MPI smoke + scaling on M&S j7.
+
+Validates that ``mpiexec -n N python ...`` works end-to-end on j7
+(critical to confirm before committing a long MPI run, since the
+HOC subprocess + mpi4py + dolfinx + cgx interaction is non-trivial —
+see ``feedback_neuron_mpiexec_hang``: NEURON inside mpiexec hangs,
+which we side-step via the HOC subprocess pattern).
+
+Two modes:
+
+  python -u m4_5_j7_mpi_smoke.py --smoke
+      Runs n=1 and n=2 with tstop=0.025 (1 step) to verify the
+      FEM solve doesn't deadlock on j7's per-section gamma_tags
+      under MPI.
+
+  python -u m4_5_j7_mpi_smoke.py --scale
+      Sweeps n ∈ {1, 2, 4, 8} at tstop=2.5 (100 steps) to measure
+      parallel speedup. Designed to fire AFTER the serial baseline
+      finishes (pure compute, no useful output until end).
+
+Each child run is launched via ``mpiexec -n <N>`` as a fresh
+subprocess. The parent process orchestrates, doesn't itself use MPI.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+WORKER = r'''
+import os, sys, time, json
+from pathlib import Path
+ms_dir = Path("{ms_dir}"); os.chdir(ms_dir)
+from mpi4py import MPI
+RANK = MPI.COMM_WORLD.rank
+SIZE = MPI.COMM_WORLD.size
+
+from fem_neuron import h, config
+config.reset()
+config.mesh.primitive_shape = "polygonal_prism"
+config.mesh.cross_section_n = 8
+config.mesh.h_membrane_um = 3.0
+config.mesh.simplify_pt3d_polyline = True
+
+wrapper = ms_dir / "_mpi_wrapper.hoc"
+if RANK == 0:
+    wrapper.write_text("""
+load_file("nrngui.hoc")
+load_file("demofig1.hoc")
+fig1b()
+tstop = {tstop}
+""")
+MPI.COMM_WORLD.Barrier()
+
+t0 = time.time()
+try:
+    h.load_file(str(wrapper))
+    if RANK == 0:
+        print(f"[mpi rank0] HOC loaded: {{len(h._sections)}} sections", flush=True)
+    h.run()
+    t_run = time.time() - t0
+    if RANK == 0:
+        print(f"[mpi rank0] OK in {{t_run:.1f}}s with {{SIZE}} ranks", flush=True)
+        print("[MPI_SMOKE_RESULT]", json.dumps({{"ok": True, "n_ranks": SIZE, "wall_s": t_run}}))
+    sys.exit(0)
+except Exception as exc:
+    t_run = time.time() - t0
+    if RANK == 0:
+        print(f"[mpi rank0] FAIL after {{t_run:.1f}}s: {{type(exc).__name__}}: {{exc}}",
+              flush=True)
+        import traceback
+        traceback.print_exc()
+        print("[MPI_SMOKE_RESULT]", json.dumps({{
+            "ok": False, "n_ranks": SIZE, "wall_s": t_run,
+            "error": f"{{type(exc).__name__}}: {{exc}}"
+        }}))
+    sys.exit(1)
+'''
+
+
+def run_one(n_ranks: int, ms_dir: Path, tstop: float, timeout_s: int) -> dict:
+    print(f"\n{'='*70}\nrun: n_ranks={n_ranks}, tstop={tstop} ms\n{'='*70}",
+          flush=True)
+    code = WORKER.format(ms_dir=str(ms_dir), tstop=tstop)
+    t0 = time.time()
+    cmd = ["mpiexec", "-n", str(n_ranks), sys.executable, "-u", "-c", code]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    elapsed = time.time() - t0
+    payload = None
+    for line in result.stdout.splitlines():
+        if line.startswith("[MPI_SMOKE_RESULT]"):
+            import json
+            payload = json.loads(line.split(" ", 1)[1])
+            break
+    print(f"[n={n_ranks}] returncode={result.returncode} wall={elapsed:.1f}s",
+          flush=True)
+    if not payload:
+        print(f"  stdout tail:\n{result.stdout[-1500:]}")
+        print(f"  stderr tail:\n{result.stderr[-1500:]}")
+    return {
+        "n_ranks": n_ranks,
+        "wall_s": elapsed,
+        "payload": payload,
+        "rc": result.returncode,
+    }
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--ms-dir", type=Path, default=Path("/tmp/ms_2488/cells"))
+    p.add_argument("--smoke", action="store_true",
+                   help="Quick n=1/2 smoke (tstop=0.025).")
+    p.add_argument("--scale", action="store_true",
+                   help="Full n=1/2/4/8 scaling sweep (tstop=2.5).")
+    p.add_argument("--timeout", type=int, default=3600,
+                   help="Per-run timeout in seconds.")
+    args = p.parse_args()
+
+    if not (args.smoke or args.scale):
+        print("error: need --smoke or --scale", file=sys.stderr)
+        return 2
+
+    ms_dir = args.ms_dir.resolve()
+    if not (ms_dir / "demofig1.hoc").is_file():
+        print(f"error: {ms_dir}/demofig1.hoc not found", file=sys.stderr)
+        return 2
+
+    if args.smoke:
+        rounds = [(1, 0.025), (2, 0.025)]
+    else:
+        rounds = [(1, 2.5), (2, 2.5), (4, 2.5), (8, 2.5)]
+
+    rows = []
+    for n, tstop in rounds:
+        rows.append(run_one(n, ms_dir, tstop, args.timeout))
+
+    print(f"\n{'='*70}\nSUMMARY\n{'='*70}")
+    print(f"{'n_ranks':>8}  {'wall(s)':>10}  {'speedup':>10}")
+    base = next(
+        (r["payload"]["wall_s"] for r in rows
+         if r["n_ranks"] == 1 and r["payload"] and r["payload"]["ok"]),
+        None,
+    )
+    for r in rows:
+        p_ = r["payload"]
+        if p_ and p_["ok"]:
+            speedup = (base / p_["wall_s"]) if base else float("nan")
+            print(f"{r['n_ranks']:>8}  {p_['wall_s']:>10.1f}  {speedup:>9.2f}×")
+        else:
+            err = (p_.get("error") if p_ else None) or "(no result)"
+            print(f"{r['n_ranks']:>8}  {r['wall_s']:>10.1f}   FAIL: {err[:40]}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
