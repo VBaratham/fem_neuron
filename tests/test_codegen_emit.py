@@ -36,6 +36,75 @@ def test_emit_hh_is_syntactically_valid():
     ast.parse(src)  # raises SyntaxError on failure
 
 
+def test_emit_eval_handles_leading_unit_factor(tmp_path):
+    """Regression for codegen current bug.
+
+    M&S 1996 (and many other) NMODL channels declare their current as
+
+        ina = (1e-4) * gna * (v - ena)
+
+    with a leading numeric factor before the conductance variable.
+    Earlier the regex in `_gating_expr_for_ion` matched ``<gvar>*(``
+    at the START of the rhs, so it saw ``(1e-4)`` first and returned
+    None — causing `_eval` to silently emit ``return self.zero``.
+
+    Caught only after running an M&S j7 simulation and observing zero
+    current → V_m flat at rest.
+    """
+    src_mod = tmp_path / "msstyle.mod"
+    src_mod.write_text("""
+NEURON {
+    SUFFIX msstyle
+    USEION na READ ena WRITE ina
+    RANGE gbar
+}
+PARAMETER {
+    gbar = 1000 (pS/um2)
+    q10 = 2.3
+    temp = 23 (degC)
+}
+ASSIGNED {
+    v (mV)
+    ena (mV)
+    ina (mA/cm2)
+    celsius (degC)
+    gna (pS/um2)
+    minf
+    mtau (ms)
+    tadj
+}
+STATE { m }
+INITIAL {
+    rates(v)
+    m = minf
+}
+BREAKPOINT {
+    SOLVE states METHOD cnexp
+    gna = tadj * gbar * m
+    ina = (1e-4) * gna * (v - ena)
+}
+DERIVATIVE states {
+    rates(v)
+    m' = (minf - m) / mtau
+}
+PROCEDURE rates(v(mV)) {
+    tadj = q10^((celsius - temp)/10)
+    minf = 1.0 / (1 + exp(-(v + 30)/9))
+    mtau = 1.0
+}
+""")
+    spec = extract_spec(parse_mod(src_mod))
+    src = emit_python(spec, src_mod)
+    # _eval must contain a Na current branch — not just `return self.zero`.
+    assert "if name == 'Na':" in src, (
+        f"_eval didn't get a Na current branch — leading-factor regex broken.\n"
+        f"Generated source:\n{src}"
+    )
+    assert "self._gbar_si" in src, "Conductance density param not found in _eval"
+    # Must reference phi_m_prev — i.e. an actual current expression, not zero.
+    assert "p.phi_m_prev" in src
+
+
 def test_emit_hh_writes_and_imports(tmp_path):
     spec = extract_spec(parse_mod(_hh_mod_path()))
     out = tmp_path / "hh_test.py"
