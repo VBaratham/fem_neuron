@@ -65,6 +65,33 @@ def main():
         "--skip-compile", action="store_true",
         help="Skip `compile_mods` (assume mods already compiled).",
     )
+    parser.add_argument(
+        "--primitive-shape", default="polygonal_prism",
+        choices=["cylinder_cone", "polygonal_prism", "swept_polygonal_prism"],
+        help="Mesh primitive (default: polygonal_prism — required to get past "
+             "gmsh's 'periodic surface' failure on j7).",
+    )
+    parser.add_argument(
+        "--cross-section-n", type=int, default=8,
+        help="Polygon side count when primitive_shape is polygonal_prism. "
+             "Default 8 = practical balance for j7-class cells.",
+    )
+    parser.add_argument(
+        "--h-membrane-um", type=float, default=3.0,
+        help="Mesh edge length near membrane. Default 3.0 µm = j7-tractable.",
+    )
+    parser.add_argument(
+        "--simplify-pt3d", action="store_true", default=True,
+        help="Use first+last pt3d only (one prism per section). On by default "
+             "for j7-class cells.",
+    )
+    parser.add_argument(
+        "--no-simplify-pt3d", dest="simplify_pt3d", action="store_false",
+    )
+    parser.add_argument(
+        "--out", type=Path, default=None,
+        help="Output npz path (default: figures/m5_ms1996_fig1b_vm.npz).",
+    )
     args = parser.parse_args()
 
     ms_dir: Path = args.ms_dir.resolve()
@@ -102,7 +129,14 @@ tstop = {args.tstop}
     os.chdir(ms_dir)
 
     print("Importing fem_neuron.h (auto-discovers compiled mechs) …")
-    from fem_neuron import h
+    from fem_neuron import h, config
+    config.mesh.primitive_shape = args.primitive_shape
+    config.mesh.cross_section_n = args.cross_section_n
+    config.mesh.h_membrane_um = args.h_membrane_um
+    config.mesh.simplify_pt3d_polyline = args.simplify_pt3d
+    print(f"  config.mesh: primitive_shape={args.primitive_shape}, "
+          f"n={args.cross_section_n}, h_membrane={args.h_membrane_um} µm, "
+          f"simplify_pt3d={args.simplify_pt3d}")
     print(f"  registered: {sorted(h._mech_registry.known_suffixes())}")
     print(f"  NEURON DLLs: {[str(p) for p in h._neuron_dlls]}")
 
@@ -142,9 +176,18 @@ tstop = {args.tstop}
     print(f"  AP-like crossings of 0 mV (rising): {n_spikes}")
 
     # Save trace.
-    out = Path(__file__).parent / "figures" / "m5_ms1996_fig1b_vm.npz"
+    out = args.out or (Path(__file__).parent / "figures" / "m5_ms1996_fig1b_vm.npz")
     out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(out, t_ms=t, v_mV=v)
+    np.savez(
+        out,
+        t_ms=t,
+        v_mV=v,
+        primitive_shape=args.primitive_shape,
+        cross_section_n=args.cross_section_n,
+        h_membrane_um=args.h_membrane_um,
+        simplify_pt3d=args.simplify_pt3d,
+        tstop_ms=args.tstop,
+    )
     print(f"\nTrace saved to {out}")
     return 0
 

@@ -217,6 +217,9 @@ class SolverConfig(_OptionGroup):
     ksp_rtol: float = 1e-8
     time_steps_ode: int = 25
     direct_solver: bool = False
+    reassemble_lhs_every: int = 1
+    reuse_lhs_matrix: bool = False
+    ksp_nonzero_initial_guess: bool = True
 
     _HELP: ClassVar = {
         "ksp_rtol": (
@@ -232,6 +235,25 @@ class SolverConfig(_OptionGroup):
             "Use MUMPS direct solver instead of preconditioned GMRES. "
             "Hardcoded True in older M1 demos; use only for tiny "
             "problems (scales as O(n^1.5))."
+        ),
+        "reassemble_lhs_every": (
+            "Reassemble the LHS block matrix every N steps. cgx's "
+            "bilinear form has time-varying coefficients (Nernst-Planck "
+            "flux uses c_prev) but concentrations evolve slowly vs dt "
+            "for typical scenarios — N>1 amortizes assembly cost. HH "
+            "gating affects only the RHS, so this is safe for HH-only "
+            "runs. 1 (default) = reassemble every step."
+        ),
+        "reuse_lhs_matrix": (
+            "Reuse the step-1 LHS forever (== reassemble_lhs_every=∞). "
+            "Right for passive cables; risky once concentrations drift. "
+            "False (default) honors reassemble_lhs_every."
+        ),
+        "ksp_nonzero_initial_guess": (
+            "KSP warm-start — feed previous step's solution as initial "
+            "guess to the next step's KSP solve. Drops iterations "
+            "dramatically once the solution stabilizes. True (default) "
+            "matches cgx default."
         ),
     }
 

@@ -314,8 +314,16 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     cfg_path.write_text(yaml.safe_dump(cfg))
 
     problem = ProblemKNPEMI(config_file=str(cfg_path))
-    problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
-    problem._reassemble_lhs_every = max(1, int(scenario.reassemble_lhs_every))
+    reuse_lhs = (
+        scenario.reuse_lhs_matrix if scenario.reuse_lhs_matrix
+        else _fem_config.solver.reuse_lhs_matrix
+    )
+    reasm_every = max(1, int(
+        scenario.reassemble_lhs_every if scenario.reassemble_lhs_every != 1
+        else _fem_config.solver.reassemble_lhs_every
+    ))
+    problem._reuse_lhs_matrix = bool(reuse_lhs)
+    problem._reassemble_lhs_every = reasm_every
     if scenario.mechanism == "passive":
         # Zero cgx's per-ion leaks so PassiveLeak (Cl-only) is the entire membrane current.
         problem.g_Na_leak.value = 0.0
@@ -422,10 +430,14 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         else _fem_config.solver.ksp_rtol
     )
     problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = float(ksp_rtol)
-    if scenario.ksp_nonzero_initial_guess is not None:
-        problem.solver_config.setdefault("ksp_settings", {})[
-            "non_zero_init_guess"
-        ] = bool(scenario.ksp_nonzero_initial_guess)
+    nzig = (
+        scenario.ksp_nonzero_initial_guess
+        if scenario.ksp_nonzero_initial_guess is not None
+        else _fem_config.solver.ksp_nonzero_initial_guess
+    )
+    problem.solver_config.setdefault("ksp_settings", {})[
+        "non_zero_init_guess"
+    ] = bool(nzig)
 
     # Locate sample DOFs on the membrane closest to each (radius, 0, z_target).
     # sample_x_um is in cable coordinates [0, L_um] (NEURON convention: 0 = sec(0)),

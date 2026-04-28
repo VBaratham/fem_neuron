@@ -319,8 +319,21 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     cfg_path = work_dir / "scenario.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg))
     problem = ProblemKNPEMI(config_file=str(cfg_path))
-    problem._reuse_lhs_matrix = bool(scenario.reuse_lhs_matrix)
-    problem._reassemble_lhs_every = max(1, int(scenario.reassemble_lhs_every))
+    # Per-step LHS reuse — when scenario fields are at the legacy
+    # defaults (False / 1), fall back to config.solver.* so users
+    # can opt in via the global lever.
+    reuse_lhs = (
+        scenario.reuse_lhs_matrix
+        if scenario.reuse_lhs_matrix
+        else _fem_config.solver.reuse_lhs_matrix
+    )
+    reasm_every = max(1, int(
+        scenario.reassemble_lhs_every
+        if scenario.reassemble_lhs_every != 1
+        else _fem_config.solver.reassemble_lhs_every
+    ))
+    problem._reuse_lhs_matrix = bool(reuse_lhs)
+    problem._reassemble_lhs_every = reasm_every
     if scenario.mechanism == "passive":
         problem.g_Na_leak.value = 0.0
         problem.g_K_leak.value = 0.0
@@ -410,10 +423,14 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         else _fem_config.solver.ksp_rtol
     )
     problem.solver_config.setdefault("ksp_settings", {})["ksp_rtol"] = float(ksp_rtol)
-    if scenario.ksp_nonzero_initial_guess is not None:
-        problem.solver_config.setdefault("ksp_settings", {})[
-            "non_zero_init_guess"
-        ] = bool(scenario.ksp_nonzero_initial_guess)
+    nzig = (
+        scenario.ksp_nonzero_initial_guess
+        if scenario.ksp_nonzero_initial_guess is not None
+        else _fem_config.solver.ksp_nonzero_initial_guess
+    )
+    problem.solver_config.setdefault("ksp_settings", {})[
+        "non_zero_init_guess"
+    ] = bool(nzig)
     # Snap V_m sample positions to nearest membrane DOFs (MPI-aware).
     if scenario.sample_positions_um:
         sample_xyz = np.asarray(scenario.sample_positions_um, dtype=np.float64)

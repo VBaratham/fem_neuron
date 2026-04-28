@@ -516,6 +516,9 @@ _Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/g
 | `ksp_rtol` | `float` | `1e-08` |  | Linear-solve relative tolerance for the FEM step. 1e-8 is the documented floor for KNP-EMI (relaxing to 1e-7 produces V_m drift > 70 mV). |
 | `time_steps_ode` | `int` | `25` |  | Number of ODE substeps per FEM step in the gating-variable update. Matches cgx HodgkinHuxley default (25). |
 | `direct_solver` | `bool` | `False` |  | Use MUMPS direct solver instead of preconditioned GMRES. Hardcoded True in older M1 demos; use only for tiny problems (scales as O(n^1.5)). |
+| `reassemble_lhs_every` | `int` | `1` |  | Reassemble the LHS block matrix every N steps. cgx's bilinear form has time-varying coefficients (Nernst-Planck flux uses c_prev) but concentrations evolve slowly vs dt for typical scenarios — N>1 amortizes assembly cost. HH gating affects only the RHS, so this is safe for HH-only runs. 1 (default) = reassemble every step. |
+| `reuse_lhs_matrix` | `bool` | `False` |  | Reuse the step-1 LHS forever (== reassemble_lhs_every=∞). Right for passive cables; risky once concentrations drift. False (default) honors reassemble_lhs_every. |
+| `ksp_nonzero_initial_guess` | `bool` | `True` |  | KSP warm-start — feed previous step's solution as initial guess to the next step's KSP solve. Drops iterations dramatically once the solution stabilizes. True (default) matches cgx default. |
 
 ### D. Codegen / NMODL (`config.codegen`)
 
