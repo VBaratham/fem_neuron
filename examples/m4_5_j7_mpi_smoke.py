@@ -34,7 +34,7 @@ from pathlib import Path
 
 
 WORKER = r'''
-import os, sys, time, json
+import os, sys, time, json, io
 from pathlib import Path
 ms_dir = Path("{ms_dir}"); os.chdir(ms_dir)
 from mpi4py import MPI
@@ -47,8 +47,6 @@ config.mesh.primitive_shape = "polygonal_prism"
 config.mesh.cross_section_n = 8
 config.mesh.h_membrane_um = 3.0
 config.mesh.simplify_pt3d_polyline = True
-# Match the 50ms-validated config: direct solver + stride=10. MUMPS
-# supports MPI parallelism natively, so this should scale.
 config.solver.direct_solver = True
 config.solver.reassemble_lhs_every = 10
 
@@ -62,26 +60,59 @@ tstop = {tstop}
 """)
 MPI.COMM_WORLD.Barrier()
 
+# Capture stdout so we can pluck out the cache HIT/STORE messages
+# emitted by the branched mesher. Then forward everything to the real
+# stdout afterward.
+cache_buf = io.StringIO()
+real_stdout = sys.stdout
+class _Tee:
+    def __init__(self, *streams): self.streams = streams
+    def write(self, s):
+        for st in self.streams: st.write(s)
+    def flush(self):
+        for st in self.streams:
+            try: st.flush()
+            except Exception: pass
+sys.stdout = _Tee(real_stdout, cache_buf)
+
 t0 = time.time()
 try:
+    t_load_0 = time.time()
     h.load_file(str(wrapper))
-    if RANK == 0:
-        print(f"[mpi rank0] HOC loaded: {{len(h._sections)}} sections", flush=True)
+    t_load = time.time() - t_load_0
+
+    t_run_0 = time.time()
     h.run()
-    t_run = time.time() - t0
+    t_run = time.time() - t_run_0
+    t_total = time.time() - t0
+
+    # Inspect captured output for cache markers.
+    cache_text = cache_buf.getvalue()
+    cache_hit = "[branched mesh cache HIT]" in cache_text
+    cache_store = "[branched mesh cache STORE]" in cache_text
+
     if RANK == 0:
-        print(f"[mpi rank0] OK in {{t_run:.1f}}s with {{SIZE}} ranks", flush=True)
-        print("[MPI_SMOKE_RESULT]", json.dumps({{"ok": True, "n_ranks": SIZE, "wall_s": t_run}}))
+        sys.stdout = real_stdout
+        print(f"[mpi rank0] OK in {{t_total:.1f}}s ({{SIZE}} ranks) — "
+              f"hoc/setup={{t_load:.1f}}s, run={{t_run:.1f}}s, "
+              f"cache_hit={{cache_hit}}, cache_store={{cache_store}}",
+              flush=True)
+        print("[MPI_SMOKE_RESULT]", json.dumps({{
+            "ok": True, "n_ranks": SIZE, "wall_s": t_total,
+            "load_s": t_load, "run_s": t_run,
+            "cache_hit": cache_hit, "cache_store": cache_store,
+        }}))
     sys.exit(0)
 except Exception as exc:
-    t_run = time.time() - t0
+    t_total = time.time() - t0
     if RANK == 0:
-        print(f"[mpi rank0] FAIL after {{t_run:.1f}}s: {{type(exc).__name__}}: {{exc}}",
+        sys.stdout = real_stdout
+        print(f"[mpi rank0] FAIL after {{t_total:.1f}}s: {{type(exc).__name__}}: {{exc}}",
               flush=True)
         import traceback
         traceback.print_exc()
         print("[MPI_SMOKE_RESULT]", json.dumps({{
-            "ok": False, "n_ranks": SIZE, "wall_s": t_run,
+            "ok": False, "n_ranks": SIZE, "wall_s": t_total,
             "error": f"{{type(exc).__name__}}: {{exc}}"
         }}))
     sys.exit(1)
@@ -159,20 +190,25 @@ def main():
         rows.append(run_one(n, ms_dir, tstop, args.timeout, fig=args.fig))
 
     print(f"\n{'='*70}\nSUMMARY\n{'='*70}")
-    print(f"{'n_ranks':>8}  {'wall(s)':>10}  {'speedup':>10}")
-    base = next(
-        (r["payload"]["wall_s"] for r in rows
+    print(f"{'n_ranks':>8} {'total':>9} {'load':>8} {'run':>8} "
+          f"{'cache':>8} {'speedup(run)':>14}")
+    base_run = next(
+        (r["payload"]["run_s"] for r in rows
          if r["n_ranks"] == 1 and r["payload"] and r["payload"]["ok"]),
         None,
     )
     for r in rows:
         p_ = r["payload"]
         if p_ and p_["ok"]:
-            speedup = (base / p_["wall_s"]) if base else float("nan")
-            print(f"{r['n_ranks']:>8}  {p_['wall_s']:>10.1f}  {speedup:>9.2f}×")
+            speedup = (base_run / p_["run_s"]) if base_run else float("nan")
+            cache = "HIT" if p_.get("cache_hit") else (
+                "STORE" if p_.get("cache_store") else "?"
+            )
+            print(f"{r['n_ranks']:>8} {p_['wall_s']:>9.1f} {p_.get('load_s', 0):>8.1f} "
+                  f"{p_.get('run_s', 0):>8.1f} {cache:>8} {speedup:>13.2f}×")
         else:
             err = (p_.get("error") if p_ else None) or "(no result)"
-            print(f"{r['n_ranks']:>8}  {r['wall_s']:>10.1f}   FAIL: {err[:40]}")
+            print(f"{r['n_ranks']:>8} {r['wall_s']:>9.1f}   FAIL: {err[:40]}")
 
 
 if __name__ == "__main__":
