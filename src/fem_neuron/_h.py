@@ -1077,8 +1077,36 @@ class _HFacade:
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
         )
-        with tempfile.TemporaryDirectory(prefix="fem_neuron_branched_") as tmp:
-            result = run_fem_branched(scen, work_dir=Path(tmp))
+        # MPI-safe tempdir: rank 0 creates, broadcasts path. All ranks
+        # then operate on the same shared filesystem path so the
+        # branched mesher's collective XDMF write doesn't collide.
+        # (Without this, each rank gets its own per-process tempdir
+        # and dolfinx's MPI.COMM_WORLD-bound XDMFFile fails with
+        # "Failed to create HDF5 file" on n>1.)
+        try:
+            from mpi4py import MPI
+            comm = MPI.COMM_WORLD
+            if comm.rank == 0:
+                _tmp = tempfile.mkdtemp(prefix="fem_neuron_branched_")
+            else:
+                _tmp = None
+            _tmp = comm.bcast(_tmp, root=0)
+        except ImportError:
+            _tmp = tempfile.mkdtemp(prefix="fem_neuron_branched_")
+            comm = None
+        try:
+            result = run_fem_branched(scen, work_dir=Path(_tmp))
+        finally:
+            # Rank 0 cleans up; barrier ensures all ranks finish reading
+            # before deletion.
+            if comm is not None:
+                comm.Barrier()
+                if comm.rank == 0:
+                    import shutil
+                    shutil.rmtree(_tmp, ignore_errors=True)
+            else:
+                import shutil
+                shutil.rmtree(_tmp, ignore_errors=True)
 
         t_ms = result.t_s * 1e3
         for vec in self._vectors:
