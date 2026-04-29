@@ -1,0 +1,48 @@
+"""Hodgkin-Huxley single compartment + IClamp.
+
+A 50 µm × 50 µm soma-only section with NEURON's classic ``hh`` mechanism;
+0.4 nA step → single action potential.
+
+Run via ``python comparisons/runner.py hh_single``. The runner calls
+``run(h)`` once with NEURON's h and once with fem_neuron's h.
+"""
+from __future__ import annotations
+import numpy as np
+
+META = {
+    "title": "HH single compartment, 0.4 nA IClamp at soma(0.5)",
+    "site": "soma(0.5)",
+    "stim_t_ms": 5.0,
+    "fem_config": {
+        "solver": {"direct_solver": True},
+    },
+}
+
+
+def run(h) -> dict:
+    soma = h.Section(name="soma")
+    soma.L = 50.0
+    soma.diam = 50.0
+    soma.Ra = 100.0
+    soma.cm = 1.0
+    soma.nseg = 1
+    soma.insert("hh")
+
+    stim = h.IClamp(soma(0.5))
+    stim.delay = 5.0
+    stim.dur = 30.0
+    stim.amp = 0.4
+
+    v_vec = h.Vector().record(soma(0.5)._ref_v)
+    t_vec = h.Vector().record(h._ref_t)
+
+    h.tstop = 30.0
+    h.dt = 0.025
+    h.celsius = 6.3
+    h.finitialize(-65.0)
+    h.continuerun(h.tstop)
+
+    return {
+        "t_ms": np.asarray(t_vec.to_python()),
+        "v_mV": np.asarray(v_vec.to_python()),
+    }

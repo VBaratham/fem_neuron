@@ -9,7 +9,7 @@ Validates the M6.5 per-section heterogeneity prep:
 
 The full FEM dispatch (instantiating per-section IonicModel
 instances scoped to each tag) is exercised by
-`examples/m6_per_section_smoke.py` (slow; not in the unit suite).
+`experiments/m6_per_section_smoke.py` (slow; not in the unit suite).
 """
 
 from __future__ import annotations

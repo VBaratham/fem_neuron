@@ -216,11 +216,25 @@ class _Segment:
 # =============================================================================
 
 
+class _CallableStr(str):
+    """str that is also callable (returns itself). Lets ``sec.name`` behave
+    both as an attribute (legacy fem_neuron code) and as a method matching
+    NEURON's ``sec.name()`` API."""
+    __slots__ = ()
+
+    def __call__(self) -> str:
+        return str(self)
+
+
 class _Section:
     """A single NEURON-style cylindrical section."""
 
     def __init__(self, name: str | None, parent_h: "_HFacade"):
-        self.name = name or "Section"
+        # NEURON exposes `sec.name()` as a method returning a string. Wrap
+        # the name in a `str` subclass that is also callable, so existing
+        # `sec.name`-as-attribute code keeps working alongside the canonical
+        # NEURON API `sec.name()`.
+        self.name = _CallableStr(name or "Section")
         self._parent_h = parent_h
         # NEURON defaults (most are placeholders; user is expected to set them)
         self.L: float = 100.0          # µm
@@ -422,6 +436,10 @@ class _HFacade:
         return _RefT()
 
     # --- HOC compatibility no-ops ---
+
+    def allsec(self):
+        """Iterator over all sections, mirroring NEURON's ``h.allsec()``."""
+        return iter(self._sections)
 
     def load_file(self, path: str):
         """Load a HOC file. `stdrun.hoc` is a no-op (run-control library).
@@ -626,6 +644,22 @@ class _HFacade:
         if len(self._sections) == 0:
             raise RuntimeError("No Section created — call h.Section() first.")
 
+        # Synthesize pt3d for any section that doesn't already have it. The
+        # branched path is the canonical FEM-side simulator (gmsh body-fitted
+        # mesh, Neumann IClamp with delay/dur, V_e probes); cylinder_compare's
+        # structured-box / bulk-source path is now opt-in only via
+        # ``config.solver.legacy_single_cylinder_path``. NEURON sections
+        # without pt3d don't have an inherent 3D orientation, so we lay each
+        # one along z from (0,0,0) to (0,0,L); for chained / multi-section
+        # setups without pt3d we still fall through to the linear-chain
+        # composer since a synthesized z-axis would collide.
+        if len(self._sections) == 1 and not self._sections[0]._pt3d:
+            sec0 = self._sections[0]
+            sec0._pt3d = [
+                (0.0, 0.0, 0.0, float(sec0.diam)),
+                (0.0, 0.0, float(sec0.L), float(sec0.diam)),
+            ]
+
         if len(self._sections) > 1:
             # M4 stage 2: a linear chain of same-diameter sections can be
             # composed into a single equivalent cable.
@@ -641,6 +675,14 @@ class _HFacade:
                 "(stage 2) or pt3d coordinates on every section (stage 3+). "
                 "Got sections without pt3d points and a non-linear topology."
             )
+
+        # Single section: route through the same branched path as the
+        # rest of the shim. The legacy bulk-source ``cylinder_compare``
+        # path that used to live below is still exercised by the validation
+        # tests, but the shim no longer reaches it — IClamp delay/dur,
+        # V_e probes, and per-section mechanisms now all come from one
+        # place.
+        return self._continuerun_branched(t_stop)
 
         sec = self._sections[0]
         if not sec._mechanisms:
@@ -693,14 +735,17 @@ class _HFacade:
         # the full cylinder, and longer cables with nseg>>1 inject narrowly.
         inj_extent_norm = 1.0 / max(1, int(sec.nseg))
 
-        # Mesh-resolution heuristic. We want cells roughly isotropic and small
-        # enough to resolve the cylinder. Lateral cell size is fixed by
-        # n_lateral=10 over a box of width 2*(R + ecs_pad) where ecs_pad
-        # defaults to max(10, 2R) in cylinder_to_xdmf. So lateral cells are
-        # ~3-7 µm. Match that axially with a floor of 4 cells (so very short
-        # compartments like M3's 20 µm sphere-equivalent don't get under-
-        # resolved at n_axial=2).
-        n_axial_override = max(4, int(round(sec.L / 5.0)))
+        # Mesh-resolution heuristic. The structured box mesh has lateral cell
+        # size = 2*(R+ecs_pad)/n_lateral; with n_lateral=10 and ecs_pad=200 µm
+        # (config default) thin cables (R=5 µm) end up with 41 µm cells and
+        # NO cell centroid lands inside the cylinder. Pin ecs_pad so at least
+        # 2-3 lateral cells fall inside the cylinder. Axial resolution must
+        # also be fine enough that the IClamp's per-segment injection slab
+        # (extent = L/nseg) contains ≥ 1 cell; we therefore pick n_axial >
+        # nseg so the slab and an axial cell are comparable.
+        R_um = 0.5 * sec.diam
+        ecs_pad_um_override = max(10.0, 4.0 * R_um)
+        n_axial_override = max(20, int(sec.nseg) + 1)
 
         # If the user set hh.ena/ek, propagate; cgx will use Nernst by default
         # otherwise. (Honouring per-segment overrides is M3-extension territory.)
@@ -719,11 +764,15 @@ class _HFacade:
             I_inj_nA=iclamp.amp if iclamp else 0.0,
             inj_x_norm=iclamp._segment.x if iclamp else 0.0,
             inj_extent_norm=inj_extent_norm,
+            # `False` here lets cylinder_compare.run_fem fall back to
+            # `fem_neuron.config.solver.direct_solver`, so a scenario can
+            # opt into MUMPS via fem_config without us hard-coding it.
             direct_solver=False,
             mechanism=mechanism,
             custom_mechanism_class=custom_mech_class,
             custom_mechanism_classes=tuple(custom_mech_classes),
             n_axial_override=n_axial_override,
+            ecs_pad_um=ecs_pad_um_override,
         )
         scenario = CylinderScenario(**scenario_kwargs)
 

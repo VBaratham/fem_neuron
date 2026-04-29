@@ -3,7 +3,7 @@
 Validates the documented `compile_mods` → auto-discover → `sec.insert`
 workflow end-to-end without running a FEM solve. The actual FEM
 dispatch on a custom mechanism is exercised by
-`examples/m6_hh_generated_compare.py` (slow; not in the unit suite).
+`experiments/m6_hh_generated_compare.py` (slow; not in the unit suite).
 """
 
 from __future__ import annotations

@@ -124,7 +124,7 @@ The generated `.py` files are committed-friendly artifacts — easy to inspect, 
    - `update_gating_variables` runs the translated post-Sympy `DERIVATIVE` block as a vectorized numpy substep, with V_m converted V → mV and dt converted s → ms at the boundary so the body stays unit-faithful to the source `.mod`
    - Module-level `vtrap`, `_rates`, etc. for any `FUNCTION` / `PROCEDURE` in the source
 
-**Status (2026-04):** end-to-end pipeline lives at `fem_neuron._codegen` (parser, semantic layer, NMODL→Python translator, emitter). The `compile_mods` CLI ships and is validated against NEURON's bundled `hh.mod` and `passive.mod`. Generated `HhGenerated` produces V_m peaks/AHPs within ~5 mV of NEURON, V_e at 15–150 µm probes within 0.01–0.18 µV of cgx's hand-written `HodgkinHuxley`. See `examples/m6_hh_generated_compare.py` and `m6_hh_generated_v_e_compare.py`.
+**Status (2026-04):** end-to-end pipeline lives at `fem_neuron._codegen` (parser, semantic layer, NMODL→Python translator, emitter). The `compile_mods` CLI ships and is validated against NEURON's bundled `hh.mod` and `passive.mod`. Generated `HhGenerated` produces V_m peaks/AHPs within ~5 mV of NEURON, V_e at 15–150 µm probes within 0.01–0.18 µV of cgx's hand-written `HodgkinHuxley`. See `experiments/m6_hh_generated_compare.py` and `m6_hh_generated_v_e_compare.py`.
 
 ## Hello world
 
@@ -149,7 +149,7 @@ h.finitialize(-65.0)
 h.continuerun(20.0)
 ```
 
-For full FEM-vs-NEURON comparison drivers, see `examples/m1_cable_compare.py` (passive) and `examples/m3_hh_single_compartment.py` (HH).
+For full FEM-vs-NEURON comparison drivers, see `experiments/m1_cable_compare.py` (passive) and `experiments/m3_hh_single_compartment.py` (HH).
 
 ## How fast is it?
 
@@ -170,7 +170,7 @@ For everything else (standard channels, synapses, real-cell morphologies, HOC-ba
 - `src/fem_neuron/` — the package itself; `_h.py` is the NEURON-style facade
 - `src/fem_neuron/_validation/` — analytic cable + NEURON reference + comparison harness
 - `src/fem_neuron/_vendor/cgx/` — vendored [hherlyng/knp-emi-cgx](https://github.com/hherlyng/knp-emi-cgx) (MIT), the FEM math core
-- `examples/` — runnable scripts; `figures/` are committed for review
+- `experiments/` — runnable scripts; `figures/` are committed for review
 - `tests/` — pytest suite
 - `docs/` — design notes (EMI math, dependency evaluation)
 - `PROJECT_PLAN.md` — the canonical roadmap, scope, and progress log

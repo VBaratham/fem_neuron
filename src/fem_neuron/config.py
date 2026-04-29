@@ -34,6 +34,7 @@ If you add a new option here, also:
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from typing import Any, ClassVar
@@ -359,6 +360,37 @@ class Config(_OptionGroup):
                 continue
             sub_cls = type(getattr(self, f.name))
             setattr(self, f.name, sub_cls())
+
+    @contextmanager
+    def override(self, overrides: dict | None):
+        """Temporarily apply nested config overrides; restore on exit.
+
+        ``overrides`` is a ``{group: {field: value}}`` dict, e.g.
+        ``{"solver": {"direct_solver": True, "reuse_lhs_matrix": True}}``.
+        ``None`` or ``{}`` is a no-op. Per-field ``__setattr__`` validation
+        on the option groups still applies.
+
+        Usage::
+
+            with fem_neuron.config.override({"solver": {"direct_solver": True}}):
+                run_simulation(...)
+        """
+        if not overrides:
+            yield self
+            return
+        saved: dict[str, dict[str, Any]] = {}
+        try:
+            for group, entries in overrides.items():
+                sub = getattr(self, group)
+                saved[group] = {k: getattr(sub, k) for k in entries}
+                for k, v in entries.items():
+                    setattr(sub, k, v)
+            yield self
+        finally:
+            for group, entries in saved.items():
+                sub = getattr(self, group)
+                for k, v in entries.items():
+                    setattr(sub, k, v)
 
     def snapshot(self) -> dict:
         """Return a JSON-able dict capturing the full current config plus
