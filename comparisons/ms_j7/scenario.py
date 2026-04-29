@@ -4,11 +4,12 @@ Cells live in ``./cells/`` next to this file. They aren't redistributed in
 the repo — run ``python comparisons/ms_j7/setup.py`` once to fetch from
 ModelDB 2488 and compile the NMODL mechanisms.
 
-We override ``fig1b()``'s default 0.07 nA stim to **0.20 nA** because at
-0.07 nA j7 doesn't actually cross threshold within the M&S 1996
-illustrative window — V_m asymptotes to ≈-60 mV (NEURON sweep
-2026-04-29). At 0.20 nA NEURON fires its first AP at t ≈ 25 ms, which
-fits inside a 100 ms run.
+Reproduces the M&S 1996 fig1b protocol exactly: 0.07 nA at the soma
+from t=5 ms onward, with the model running at the paper's 37°C body
+temperature (set in ``demofig1.hoc``; NEURON would fail to fire at
+the HH default 6.3°C because the Na/K Q10 makes kinetics ~20× too
+slow). NEURON sweep at celsius=37, amp=0.07 nA: 2 APs at t≈29, 94 ms
+in a 100 ms run.
 
 Run via ``python comparisons/runner.py ms_j7``.
 """
@@ -35,7 +36,7 @@ del _np
 WORKING_DIR = CELLS_DIR
 
 META = {
-    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 100 ms @ 0.20 nA",
+    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 100 ms @ 0.07 nA, 37°C",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
     "fem_config": {
@@ -98,22 +99,15 @@ def run(h) -> dict:
     if soma is None:
         raise RuntimeError("no 'soma' section found after loading fig1b()")
 
-    # Override fig1b's 0.07 nA — j7 doesn't cross threshold at that
-    # current within the original M&S 1996 illustrative window. NEURON
-    # exposes the IClamp as the HOC global ``st``; fem_neuron's HOC
-    # parser stuffs IClamp objects into ``h._iclamps``.
-    if hasattr(h, "_iclamps") and h._iclamps:
-        h._iclamps[0].amp = 0.20
-    else:
-        h.st.amp = 0.20
-
     v_vec = h.Vector().record(soma(0.5)._ref_v)
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
     h.tstop = 100.0
     h.dt = 0.025
-    h.celsius = 6.3
+    # NB: ``demofig1.hoc`` sets celsius=37 (paper's body-temperature
+    # value). DO NOT override here — the HH-style channel kinetics at
+    # 6.3°C are too slow for j7 to fire within the demo window.
     h.finitialize()
     h.continuerun(h.tstop)
 
