@@ -72,6 +72,14 @@ def main():
              "gmsh's 'periodic surface' failure on j7).",
     )
     parser.add_argument(
+        "--fig", default="1b", choices=["1a", "1b", "1c", "1d"],
+        help="Which M&S Fig 1 panel: "
+             "1a=lcAS3 (L3 Aspiny, 1 section), "
+             "1b=j7 (L4 Stellate, 81 sec — default), "
+             "1c=j8 (L3 Pyramid, 105 sec — biggest), "
+             "1d=j4a (small).",
+    )
+    parser.add_argument(
         "--cross-section-n", type=int, default=8,
         help="Polygon side count when primitive_shape is polygonal_prism. "
              "Default 8 = practical balance for j7-class cells.",
@@ -111,12 +119,12 @@ def main():
         print("       Download M&S 1996 from ModelDB 2488 first.", file=sys.stderr)
         return 2
 
-    # Wrapper HOC that fires fig1b() and sets tstop to our override.
-    wrapper = ms_dir / "_fig1b_wrapper.hoc"
+    # Wrapper HOC that fires fig{1a|1b|1c|1d}() and sets tstop to our override.
+    wrapper = ms_dir / f"_fig{args.fig}_wrapper.hoc"
     wrapper.write_text(f"""\
 load_file("nrngui.hoc")
 load_file("demofig1.hoc")
-fig1b()              // loads cells/j7.hoc, sets st.amp = 0.07 nA
+fig{args.fig}()
 tstop = {args.tstop}
 """)
 

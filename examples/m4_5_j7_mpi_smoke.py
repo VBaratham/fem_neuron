@@ -57,7 +57,7 @@ if RANK == 0:
     wrapper.write_text("""
 load_file("nrngui.hoc")
 load_file("demofig1.hoc")
-fig1b()
+fig{fig}()
 tstop = {tstop}
 """)
 MPI.COMM_WORLD.Barrier()
@@ -88,10 +88,11 @@ except Exception as exc:
 '''
 
 
-def run_one(n_ranks: int, ms_dir: Path, tstop: float, timeout_s: int) -> dict:
-    print(f"\n{'='*70}\nrun: n_ranks={n_ranks}, tstop={tstop} ms\n{'='*70}",
+def run_one(n_ranks: int, ms_dir: Path, tstop: float, timeout_s: int,
+            fig: str = "1b") -> dict:
+    print(f"\n{'='*70}\nrun: n_ranks={n_ranks}, fig={fig}, tstop={tstop} ms\n{'='*70}",
           flush=True)
-    code = WORKER.format(ms_dir=str(ms_dir), tstop=tstop)
+    code = WORKER.format(ms_dir=str(ms_dir), tstop=tstop, fig=fig)
     t0 = time.time()
     cmd = ["mpiexec", "-n", str(n_ranks), sys.executable, "-u", "-c", code]
     # Pin OpenMP/MKL/OpenBLAS thread counts to 1 per rank. Without this,
@@ -134,6 +135,9 @@ def main():
                    help="Full n=1/2/4/8 scaling sweep (tstop=2.5).")
     p.add_argument("--timeout", type=int, default=3600,
                    help="Per-run timeout in seconds.")
+    p.add_argument("--fig", default="1b", choices=["1a", "1b", "1c", "1d"],
+                   help="M&S panel: 1a=lcAS3 (1 sec), 1b=j7 (default), "
+                        "1c=j8 (biggest), 1d=j4a.")
     args = p.parse_args()
 
     if not (args.smoke or args.scale):
@@ -152,7 +156,7 @@ def main():
 
     rows = []
     for n, tstop in rounds:
-        rows.append(run_one(n, ms_dir, tstop, args.timeout))
+        rows.append(run_one(n, ms_dir, tstop, args.timeout, fig=args.fig))
 
     print(f"\n{'='*70}\nSUMMARY\n{'='*70}")
     print(f"{'n_ranks':>8}  {'wall(s)':>10}  {'speedup':>10}")
