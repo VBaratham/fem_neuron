@@ -19,6 +19,18 @@ solver's `phi_e` snapped to the nearest ECS DOF. Both end up in µV.
 These plots get regenerated as the simulator improves; the gap between
 the two traces is the headline regression metric.
 
+> **Note (2026-04-29):** the FEM V_e trace currently reads near-zero on
+> single-section scenarios. The branched path's default Neumann IClamp
+> distributes current uniformly over the entire `gamma_tag` (the whole
+> soma membrane for one section) which leaves no localised phi_e
+> gradient. Switching `fem_config.solver.iclamp_method` to
+> `bulk_source` recovers ~13% of the LSA amplitude on this geometry —
+> still well below the cylinder_compare reference (~60-70%) — but
+> introduces a ~7 mV V_m offset because bulk-source physics differs
+> from a point-source IClamp on a finite cable. The proper fix is a
+> localised Neumann patch (apply current density only on facets near
+> `inj_position` rather than the whole membrane tag); tracked.
+
 ## passive_cylinder
 
 1000 µm × 10 µm passive cable, 0.5 nA step at the midpoint.
