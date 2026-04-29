@@ -8,8 +8,9 @@ Reproduces the M&S 1996 fig1b protocol exactly: 0.07 nA at the soma
 from t=5 ms onward, with the model running at the paper's 37°C body
 temperature (set in ``demofig1.hoc``; NEURON would fail to fire at
 the HH default 6.3°C because the Na/K Q10 makes kinetics ~20× too
-slow). NEURON sweep at celsius=37, amp=0.07 nA: 2 APs at t≈29, 94 ms
-in a 100 ms run.
+slow). NEURON sweep at celsius=37, amp=0.07 nA: first AP at t≈29 ms.
+``tstop=40 ms`` keeps the FEM run wall time manageable while still
+capturing the first AP + onset of AHP.
 
 Run via ``python comparisons/runner.py ms_j7``.
 """
@@ -36,7 +37,7 @@ del _np
 WORKING_DIR = CELLS_DIR
 
 META = {
-    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 100 ms @ 0.07 nA, 37°C",
+    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 40 ms @ 0.07 nA, 37°C",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
     "fem_config": {
@@ -56,12 +57,10 @@ META = {
             # Simplify each section's polyline to its endpoints; loses
             # axial curvature detail but keeps the gmsh build tractable.
             "simplify_pt3d_polyline": True,
-            # Coarser membrane element size than the 1.5 µm default
-            # (variant A speedup test 2026-04-29): halves the tet
-            # count, MUMPS factor cost falls by ~3×. Expected wall
-            # ~2 hr (vs 6.3 hr baseline). Validate by comparing V_m
-            # at t=tstop against the saved baseline.
-            "h_membrane_um": 3.0,
+            # Keep the validated 1.5 µm h_membrane default. Variant-A
+            # (h_membrane=3.0) speedup is unproven on M&S; revisit
+            # after this paper-faithful run lands so we can compare
+            # AP timing/peak directly against a ground-truth baseline.
         },
     },
 }
@@ -103,7 +102,7 @@ def run(h) -> dict:
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
-    h.tstop = 100.0
+    h.tstop = 40.0
     h.dt = 0.025
     # NB: ``demofig1.hoc`` sets celsius=37 (paper's body-temperature
     # value). DO NOT override here — the HH-style channel kinetics at
