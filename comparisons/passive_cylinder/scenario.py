@@ -14,8 +14,9 @@ from fem_neuron.recording import record_v_e
 # centered at z=0. NEURON gets the same frame via the explicit pt3d
 # below; fem_neuron's branched mesher also lays single-section cables
 # along z so the two coordinate systems match. 12 log-spaced radii
-# from just outside the membrane (6 µm) to just inside the box wall
-# at r=205 µm (radius + default ecs_pad of 200), all at z=0.
+# from just outside the membrane (6 µm) to r=180 µm; ``ecs_pad_um=1000``
+# keeps r/r_wall ≤ 0.18 across all probes so Dirichlet wall-pulldown
+# stays inside the M1-validated clean zone.
 import numpy as _np
 PROBES_UM = tuple(
     (float(r), 0.0, 0.0) for r in _np.geomspace(6.0, 180.0, 12)
@@ -27,10 +28,15 @@ META = {
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
     "fem_config": {
-        # MUMPS factor cost is small for this <2k-DOF mesh.
+        # MUMPS factor cost is still small even at this larger box.
         # reuse_lhs_matrix=True is safe because the LHS for a purely
         # linear passive problem never changes step-to-step.
         "solver": {"direct_solver": True, "reuse_lhs_matrix": True},
+        # 1000 µm ECS pad → r_wall = 1005 µm; outermost probe at
+        # r=180 µm lands at r/r_wall = 0.18, inside M1-validated clean
+        # zone. M1 used 200 µm pad and accepted Dirichlet contamination
+        # at outer probes; we'd rather not.
+        "mesh": {"ecs_pad_um": 1000.0},
     },
 }
 

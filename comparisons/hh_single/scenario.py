@@ -12,11 +12,14 @@ import numpy as np
 from fem_neuron.recording import record_v_e
 
 # 12 log-spaced radial probes from just outside the soma surface
-# (r=25 µm) to just inside the ECS box wall (r ≈ 125 µm, default
-# ecs_pad=100). All at z=25 (soma's mid-axial plane via the pt3d below).
+# (r=25 µm) to a clean-zone limit. With ``ecs_pad_um=500`` the box
+# wall sits at r=525 µm; probes capped at r=100 µm stay below
+# r/r_wall = 0.20 where Dirichlet wall-pulldown is negligible (M1 BC
+# comparison data, ``experiments/m1_v_e_bc_comparison.py``). All at
+# z=25 (soma's mid-axial plane via the pt3d below).
 import numpy as _np
 PROBES_UM = tuple(
-    (float(r), 0.0, 25.0) for r in _np.geomspace(28.0, 115.0, 12)
+    (float(r), 0.0, 25.0) for r in _np.geomspace(28.0, 100.0, 12)
 )
 del _np
 
@@ -34,9 +37,10 @@ META = {
         # slowly relative to dt; reassembling every 10 steps amortizes the
         # factor cost.
         "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        # Larger ECS box than the radius-2 default so the V_e probe at
-        # 75 µm radial sits comfortably inside the bulk ECS.
-        "mesh": {"ecs_pad_um": 100.0},
+        # 500 µm ECS pad → r_wall = 525 µm. With probes capped at
+        # r=100 µm we stay inside the M1-validated clean zone
+        # (r/r_wall ≤ 0.2 → Dirichlet wall-pulldown ≤ 5 %).
+        "mesh": {"ecs_pad_um": 500.0},
     },
 }
 
