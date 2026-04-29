@@ -150,17 +150,63 @@ class BranchedMeshSpec:
 TAG_MEMBRANE_BASE = 100
 
 
+def _mesh_cache_dir() -> Path:
+    """Cache dir for built meshes. Override via FEM_NEURON_MESH_CACHE env var."""
+    import os
+    explicit = os.environ.get("FEM_NEURON_MESH_CACHE")
+    if explicit:
+        return Path(explicit).expanduser()
+    return Path.home() / ".cache" / "fem_neuron" / "meshes"
+
+
+def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
+    """Compute a deterministic cache key from the mesh-defining inputs.
+
+    Hashes:
+      - per-section pt3d points + diameters (the geometry)
+      - mesh sizing (ecs_pad, h_membrane, h_outer, grade_distance)
+      - per_section_tags flag
+      - config.mesh.primitive_shape + cross_section_n (mesher dispatch)
+      - optimize_netgen flag
+
+    Same inputs → same key → cache reuse. Anything that changes the
+    resulting .msh should change the key.
+    """
+    import hashlib
+    from fem_neuron.config import config as _fc
+    h = hashlib.sha256()
+    for sec in spec.sections:
+        h.update(sec.points_um.tobytes())
+        h.update(sec.diameters_um.tobytes())
+    h.update(repr((
+        float(spec.ecs_pad_um),
+        float(spec.h_membrane_um),
+        float(spec.h_outer_um),
+        spec.grade_distance_um and float(spec.grade_distance_um),
+        bool(spec.per_section_tags),
+        bool(spec.optimize_netgen),
+        _fc.mesh.primitive_shape,
+        int(_fc.mesh.cross_section_n),
+    )).encode())
+    return h.hexdigest()[:16]
+
+
 def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
-    """Build a graded gmsh mesh of a branched cell + outer ECS box.
+    """Build (or load from cache) a graded gmsh mesh of a branched cell.
 
     Returns the cell-tags XDMF path (same file holds facet tags too).
+
+    Caching: if a mesh with matching content-hash already exists under
+    ``~/.cache/fem_neuron/meshes/`` (or ``$FEM_NEURON_MESH_CACHE``),
+    we copy it to out_stem instead of running gmsh. Same inputs always
+    produce the same .msh file, so this is safe by construction.
+    Disable via env: ``FEM_NEURON_MESH_CACHE_DISABLE=1``.
     """
+    import os, shutil
     out_stem = Path(out_stem)
     out_stem.parent.mkdir(parents=True, exist_ok=True)
     mesh_path = out_stem.with_suffix(".xdmf")
     facets_path = out_stem.parent / f"{out_stem.name}_facets.xdmf"
-    # MPI-safe shared path for the intermediate .msh: deterministic
-    # (all ranks know it) rather than a per-rank tempdir.
     msh_path = out_stem.parent / f"{out_stem.name}.msh"
 
     # Outer box: bound the cell + pad
@@ -171,15 +217,28 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
     box_max = cell_max + pad + max_diam / 2
     grade_d = spec.grade_distance_um if spec.grade_distance_um is not None else pad
 
-    # MPI: gmsh build on rank 0 only (serial), then COLLECTIVE
-    # read_from_msh + XDMF write on all ranks (the env's HDF5 is
-    # MPI-built; dolfinx XDMF works in parallel as long as all ranks
-    # use the same shared path — which we get by writing msh_path /
-    # mesh_path / facets_path next to a deterministic out_stem rather
-    # than per-rank tempdirs).
+    # Cache lookup. Rank 0 checks; others wait at the barrier below.
+    cache_disabled = bool(os.environ.get("FEM_NEURON_MESH_CACHE_DISABLE"))
+    cache_key = _mesh_cache_key(spec) if not cache_disabled else None
+    cache_msh = _mesh_cache_dir() / f"{cache_key}.msh" if cache_key else None
+
     comm = MPI.COMM_WORLD
     if comm.rank == 0:
-        _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path)
+        if cache_msh is not None and cache_msh.is_file():
+            print(
+                f"[branched mesh cache HIT] {cache_msh} → {msh_path}",
+                flush=True,
+            )
+            shutil.copyfile(cache_msh, msh_path)
+        else:
+            _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path)
+            if cache_msh is not None:
+                cache_msh.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(msh_path, cache_msh)
+                print(
+                    f"[branched mesh cache STORE] {msh_path} → {cache_msh}",
+                    flush=True,
+                )
     comm.Barrier()
     mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
         str(msh_path), MPI.COMM_WORLD, gdim=3,
