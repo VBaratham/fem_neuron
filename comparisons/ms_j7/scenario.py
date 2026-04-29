@@ -4,10 +4,11 @@ Cells live in ``./cells/`` next to this file. They aren't redistributed in
 the repo — run ``python comparisons/ms_j7/setup.py`` once to fetch from
 ModelDB 2488 and compile the NMODL mechanisms.
 
-The fig1b stimulus is a 0.07 nA step at the soma, on from t=5 ms; the
-original protocol runs 1 s, we shorten to 50 ms. Records V_m at
-``soma(0.5)`` and V_e at two ECS probes 50 µm and 200 µm from the
-cell's bounding-box centre.
+We override ``fig1b()``'s default 0.07 nA stim to **0.20 nA** because at
+0.07 nA j7 doesn't actually cross threshold within the M&S 1996
+illustrative window — V_m asymptotes to ≈-60 mV (NEURON sweep
+2026-04-29). At 0.20 nA NEURON fires its first AP at t ≈ 25 ms, which
+fits inside a 100 ms run.
 
 Run via ``python comparisons/runner.py ms_j7``.
 """
@@ -34,10 +35,9 @@ del _np
 WORKING_DIR = CELLS_DIR
 
 META = {
-    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 50 ms",
+    "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 100 ms @ 0.20 nA",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
-    "probe_labels": ("50 µm", "200 µm"),
     "fem_config": {
         # Established from prior j7 calibration (memory `m4_5_perf_plan`):
         # MUMPS direct + LHS reuse every 10 steps gives ~7× over per-step
@@ -55,6 +55,12 @@ META = {
             # Simplify each section's polyline to its endpoints; loses
             # axial curvature detail but keeps the gmsh build tractable.
             "simplify_pt3d_polyline": True,
+            # Coarser membrane element size than the 1.5 µm default
+            # (variant A speedup test 2026-04-29): halves the tet
+            # count, MUMPS factor cost falls by ~3×. Expected wall
+            # ~2 hr (vs 6.3 hr baseline). Validate by comparing V_m
+            # at t=tstop against the saved baseline.
+            "h_membrane_um": 3.0,
         },
     },
 }
@@ -92,11 +98,20 @@ def run(h) -> dict:
     if soma is None:
         raise RuntimeError("no 'soma' section found after loading fig1b()")
 
+    # Override fig1b's 0.07 nA — j7 doesn't cross threshold at that
+    # current within the original M&S 1996 illustrative window. NEURON
+    # exposes the IClamp as the HOC global ``st``; fem_neuron's HOC
+    # parser stuffs IClamp objects into ``h._iclamps``.
+    if hasattr(h, "_iclamps") and h._iclamps:
+        h._iclamps[0].amp = 0.20
+    else:
+        h.st.amp = 0.20
+
     v_vec = h.Vector().record(soma(0.5)._ref_v)
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
-    h.tstop = 50.0
+    h.tstop = 100.0
     h.dt = 0.025
     h.celsius = 6.3
     h.finitialize()
