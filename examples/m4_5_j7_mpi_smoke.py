@@ -94,7 +94,17 @@ def run_one(n_ranks: int, ms_dir: Path, tstop: float, timeout_s: int) -> dict:
     code = WORKER.format(ms_dir=str(ms_dir), tstop=tstop)
     t0 = time.time()
     cmd = ["mpiexec", "-n", str(n_ranks), sys.executable, "-u", "-c", code]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+    # Pin OpenMP/MKL/OpenBLAS thread counts to 1 per rank. Without this,
+    # PETSc/MUMPS/numpy each spawn their own thread pools per rank and
+    # mpiexec n>1 oversubscribes the machine — measured anti-scaling
+    # (n=2 slower than n=1, n=4 slower still) on j7 without these.
+    env = os.environ.copy()
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        env[var] = "1"
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout_s, env=env,
+    )
     elapsed = time.time() - t0
     payload = None
     for line in result.stdout.splitlines():
