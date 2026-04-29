@@ -290,43 +290,15 @@ class SolverConfig(_OptionGroup):
 class BioConfig(_OptionGroup):
     """Biophysics modeling-philosophy options. See ``docs/configuration.md`` §B."""
 
-    hh_implementation: str = "neuron_codegen"
-    hh_reversal_source: str = "cgx_nernst"
-    hh_leak_model: str = "cgx_per_ion"
-
-    _CHOICES: ClassVar = {
-        "hh_implementation": ("neuron_codegen", "cgx_handwritten"),
-        "hh_reversal_source": ("cgx_nernst", "neuron_fixed", "nmodl_assigned"),
-        "hh_leak_model": ("cgx_per_ion", "neuron_nonspecific", "both"),
-    }
-    _HELP: ClassVar = {
-        "hh_implementation": (
-            "Which HH class is bound to ``soma.insert('hh')``. "
-            "'neuron_codegen' (default) uses M6-codegen output of "
-            "NEURON's bundled ``hh.mod`` — matches NEURON's exact "
-            "gNa/gK/gL parameters and the single non-specific leak "
-            "with E_l=-54.3 mV. 'cgx_handwritten' uses cgx's "
-            "``HodgkinHuxley`` class which has a per-ion leak split "
-            "(g_Na_leak=0.3 + g_K_leak=0.1 + g_Cl_leak=0.25 = "
-            "0.65 S/m² total, ~5x smaller than NEURON's gl=3 S/m²) "
-            "and Nernst-derived E_Na/E_K — different model, used in "
-            "the benedusi2024 paper."
-        ),
-        "hh_reversal_source": (
-            "Source of HH reversal potentials. 'cgx_nernst' computes "
-            "from per-ion concentrations (drifts during long sims). "
-            "'neuron_fixed' uses NEURON hh.mod's hardcoded values "
-            "(E_Na=+50, E_K=-77, E_L=-54.3 mV). 'nmodl_assigned' uses "
-            "whatever the source NMODL declares."
-        ),
-        "hh_leak_model": (
-            "How HH-style leak current is split across ions in our "
-            "KNP-EMI form. 'cgx_per_ion' uses cgx's per-ion leaks "
-            "only (matches cgx-HH baseline). 'neuron_nonspecific' "
-            "uses only NEURON's hh.mod `il` via the carrier ion. "
-            "'both' over-counts leak by ~3 S/m²."
-        ),
-    }
+    # No tunables here for now — ``soma.insert("hh")`` always routes to
+    # the M6-codegen translation of NEURON's bundled ``hh.mod`` with
+    # NEURON's USEION-default reversals (ena=50, ek=-77). The
+    # cgx-handwritten ``HodgkinHuxley`` class with its per-ion leak
+    # split is still selectable by passing ``mechanism="hh"`` directly
+    # to ``cylinder_compare``/``branched_compare``, but the shim's
+    # ``soma.insert("hh")`` API matches NEURON's hh.mod.
+    _CHOICES: ClassVar = {}
+    _HELP: ClassVar = {}
 
 
 @dataclass

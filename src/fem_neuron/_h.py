@@ -984,17 +984,14 @@ class _HFacade:
             if mech_name == "pas":
                 mechanism = "passive"
             elif mech_name == "hh":
-                # ``soma.insert("hh")`` routes to either cgx's hand-
-                # written ``HodgkinHuxley`` or the M6 codegen output
-                # of NEURON's bundled ``hh.mod``. The latter matches
-                # NEURON's exact gNa/gK/gL parameters; cgx-handwritten
-                # is the benedusi2024 paper's parameter set, which has
-                # ~5x smaller total leak. Default to neuron_codegen for
-                # NEURON-comparison fidelity.
-                if _fem_config.bio.hh_implementation == "neuron_codegen":
-                    mechanism = "hh_generated"
-                else:
-                    mechanism = "hh"
+                # ``soma.insert("hh")`` always routes to the M6 codegen
+                # translation of NEURON's bundled ``hh.mod`` so the FEM
+                # side matches NEURON's exact gNa/gK/gL parameters and
+                # USEION-default reversals (ena=50, ek=-77). cgx's
+                # hand-written ``HodgkinHuxley`` class with its per-ion
+                # leak split is still selectable by passing
+                # ``mechanism="hh"`` directly to the validation runners.
+                mechanism = "hh_generated"
             else:
                 mechanism = "custom"
         else:
