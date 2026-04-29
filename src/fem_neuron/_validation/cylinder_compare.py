@@ -788,7 +788,11 @@ class _RecordingSolverKNPEMI:
 
             # Honor IClamp delay/dur — toggle source values based on t.
             from fem_neuron.mechanisms.iclamp_neumann import apply_iclamp_schedules
+            from fem_neuron.mechanisms.current_injection import (
+                apply_bulk_source_schedules,
+            )
             apply_iclamp_schedules(self.recorder.problem, float(t.value))
+            apply_bulk_source_schedules(self.recorder.problem, float(t.value))
 
             if i == 1:
                 if s.direct_solver:

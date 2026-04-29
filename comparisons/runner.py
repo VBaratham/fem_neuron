@@ -82,6 +82,16 @@ def main(scenario_name: str) -> None:
     working_dir = getattr(scen, "WORKING_DIR", None)
     if working_dir is not None:
         os.chdir(working_dir)
+        # The scenario module's `from fem_neuron.recording import record_v_e`
+        # triggered fem_neuron's __init__ — which runs `discover_default()`
+        # at import time, in the project root, finding nothing. Re-run it
+        # now that we're in the actual cells dir so the codegen-generated
+        # mechanisms in ``./_fem_neuron_generated/`` get picked up.
+        from fem_neuron import h as _h_for_discovery
+        _h_for_discovery._mech_registry.discover_default()
+        _h_for_discovery._neuron_dlls = list(
+            _h_for_discovery._mech_registry.discover_neuron_libs_default()
+        )
 
     # --- NEURON ---------------------------------------------------------
     # NB: scenarios load whatever they need themselves (stdrun.hoc for the

@@ -32,6 +32,8 @@ def apply_intracellular_current_injection(
     region_predicate: Callable[[np.ndarray], np.ndarray],
     I_inj_nA: float,
     carrier_ion: str = "Na",
+    delay_ms: float = 0.0,
+    dur_ms: float = float("inf"),
 ) -> dict:
     """Set up a localized intracellular current source on `problem`.
 
@@ -178,7 +180,9 @@ def apply_intracellular_current_injection(
     # 5. Build both Functions and set their values at the matching DOFs.
     f_phi_i = dolfinx.fem.Function(Vi_phi)
     inj_phi_dofs = dolfinx.fem.locate_dofs_topological(Vi_phi, tdim, inj_cells)
-    f_phi_i.x.array[inj_phi_dofs] = f_phi_i_value
+    # Initial value: 0 if delay > 0 (off until delay), else peak.
+    initial_phi_i = f_phi_i_value if delay_ms <= 0.0 else 0.0
+    f_phi_i.x.array[inj_phi_dofs] = initial_phi_i
 
     f_i_carrier = dolfinx.fem.Function(Vi_carrier)
     inj_carrier_dofs = dolfinx.fem.locate_dofs_topological(Vi_carrier, tdim, inj_cells)
@@ -190,6 +194,24 @@ def apply_intracellular_current_injection(
     problem.ion_list[carrier_idx]["f_i"] = f_i_carrier
     setattr(problem, f"{carrier_ion}_i_f", f_i_carrier)
 
+    # 7. Register a schedule entry so the solver loop can toggle the source
+    # on/off according to delay_ms / dur_ms. The Neumann path uses
+    # ``apply_iclamp_schedules`` for the same purpose; here we attach a
+    # parallel list and a helper, ``apply_bulk_source_schedules``, that
+    # the runner calls at each step.
+    if not hasattr(problem, "_bulk_source_schedules"):
+        problem._bulk_source_schedules = []
+    problem._bulk_source_schedules.append({
+        "f_phi_i": f_phi_i,
+        "inj_phi_dofs": inj_phi_dofs,
+        "peak_phi_i_value": float(f_phi_i_value),
+        "f_i_carrier": f_i_carrier,
+        "inj_carrier_dofs": inj_carrier_dofs,
+        "peak_carrier_value": float(f_i_carrier_value),
+        "delay_s": float(delay_ms) * 1e-3,
+        "end_s": float(delay_ms + dur_ms) * 1e-3,
+    })
+
     return {
         "n_cells": int(len(inj_cells)),
         "volume_m3": volume_m3,
@@ -200,4 +222,24 @@ def apply_intracellular_current_injection(
         "n_carrier_dofs": int(len(inj_carrier_dofs)),
         "f_phi_i": f_phi_i,
         "f_i_carrier": f_i_carrier,
+        "delay_ms": float(delay_ms),
+        "dur_ms": float(dur_ms),
     }
+
+
+def apply_bulk_source_schedules(problem, t_s: float) -> None:
+    """Update bulk-source IClamp values based on simulation time.
+
+    Mirrors ``apply_iclamp_schedules`` for the Neumann path. For each
+    registered bulk-source IClamp, set the ``f_phi_i`` (and matching
+    carrier-ion) array values to the peak inside ``[delay_s, end_s)``,
+    else 0.
+    """
+    for sched in getattr(problem, "_bulk_source_schedules", []):
+        on = sched["delay_s"] <= t_s < sched["end_s"]
+        phi_val = sched["peak_phi_i_value"] if on else 0.0
+        carr_val = sched["peak_carrier_value"] if on else 0.0
+        sched["f_phi_i"].x.array[sched["inj_phi_dofs"]] = phi_val
+        sched["f_phi_i"].x.scatter_forward()
+        sched["f_i_carrier"].x.array[sched["inj_carrier_dofs"]] = carr_val
+        sched["f_i_carrier"].x.scatter_forward()

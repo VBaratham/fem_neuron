@@ -401,9 +401,12 @@ class _HFacade:
         # using ``fem_neuron.recording.record_v_e``. The branched-cell
         # path forwards these to ``BranchedScenario.probe_positions_um``;
         # after the run, ``_last_v_e_xt_V`` holds the (n_t, n_probes)
-        # phi_e trace in volts so the recorder's ``.read()`` can return.
+        # phi_e trace in volts (and ``_last_v_e_probes_actual_um`` holds
+        # the snapped positions for diagnostic) so the recorder's
+        # ``.read()`` can return.
         self._v_e_probes_um: list[tuple[float, float, float]] = []
         self._last_v_e_xt_V = None
+        self._last_v_e_probes_actual_um = None
 
         # Auto-discover compiled-from-NMODL mechanisms in the CWD. Mirrors
         # NEURON's auto-detection of `./<arch>/.libs/libnrnmech.so` after
@@ -1195,6 +1198,9 @@ class _HFacade:
         if v_e_xt_V is not None:
             import numpy as _np
             self._last_v_e_xt_V = _np.asarray(v_e_xt_V)
+            self._last_v_e_probes_actual_um = _np.asarray(
+                result.extra.get("probe_positions_um_actual"),
+            )
         self.t = float(t_stop)
 
     # --- everything else ---

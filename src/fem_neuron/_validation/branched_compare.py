@@ -469,6 +469,8 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
                 diag = apply_intracellular_current_injection(
                     problem, region_predicate=predicate,
                     I_inj_nA=float(spec["I_inj_nA"]),
+                    delay_ms=float(spec.get("delay_ms", 0.0)),
+                    dur_ms=float(spec.get("dur_ms", float("inf"))),
                 )
                 if problem.mesh.comm.rank == 0:
                     print(
