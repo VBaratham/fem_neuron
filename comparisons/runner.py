@@ -172,9 +172,14 @@ def _replot(scenario_dir: Path, meta: dict) -> None:
         probes_um = f["probes_um"]
     else:
         # Old npz from before probe positions were saved — fall back to
-        # the scenario module's PROBES_UM constant.
+        # the scenario module's PROBES_UM constant. If the scenario has
+        # since been updated to use a different probe count, trim to
+        # whatever the npz actually has.
         scen = _load(scenario_dir)
         probes_um = np.asarray(scen.PROBES_UM, dtype=np.float64)
+        n_recorded = n["v_e_uV"].shape[1]
+        if probes_um.shape[0] != n_recorded:
+            probes_um = probes_um[:n_recorded]
     _plot_overlay(
         scenario_dir, meta,
         t_n=n["t_ms"], v_n=n["v_mV"], v_e_n=n["v_e_uV"], w_n=float(n["wall_s"]),
