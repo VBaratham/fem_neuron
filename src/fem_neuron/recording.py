@@ -35,7 +35,7 @@ from fem_neuron.postprocess.lsa import lsa_v_e_uV
 
 
 def record_v_e(h, probes_um: Iterable[Sequence[float]],
-               *, sigma_S_per_m: float = 0.3) -> "_VeRecorder":
+               *, sigma_S_per_m: float | None = None) -> "_VeRecorder":
     """Register V_e recording for the next continuerun.
 
     Parameters
@@ -44,11 +44,18 @@ def record_v_e(h, probes_um: Iterable[Sequence[float]],
         Either ``neuron.h`` or ``fem_neuron.h``.
     probes_um : iterable of (x, y, z) tuples in microns
         Probe positions in the same coordinate frame as section ``pt3d``.
-    sigma_S_per_m : float, default 0.3
+    sigma_S_per_m : float, optional
         Extracellular conductivity for the line-source approximation
-        (NEURON path only). Ignored on the fem_neuron path — the FEM
-        solver uses cgx's per-ion diffusivities.
+        (NEURON path only). Default: cgx's effective σ_e at the
+        scenario's resting Na/K/Cl concentrations
+        (``cgx_sigma_e_S_per_m()`` ≈ 1.74 S/m), so NEURON-LSA and FEM
+        are using the same conductivity. The LFP literature's standard
+        value of 0.3 S/m would over-predict V_e by ~6× — pass it
+        explicitly if you want to compare against literature numbers.
     """
+    if sigma_S_per_m is None:
+        from fem_neuron._validation.line_source import cgx_sigma_e_S_per_m
+        sigma_S_per_m = cgx_sigma_e_S_per_m()
     probes = np.asarray(list(probes_um), dtype=np.float64).reshape(-1, 3)
     if hasattr(h, "_register_v_e_probes"):
         h._register_v_e_probes(probes)
