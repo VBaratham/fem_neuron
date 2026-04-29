@@ -32,3 +32,5 @@ output/
 # can see them without running anything. (Override via `git add -f` if
 # replacing.) Comment-out to ignore instead.
 # examples/figures/
+comparisons/*/cells
+comparisons/*/trace_*.npz

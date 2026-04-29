@@ -35,11 +35,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Loading scenario.py via importlib otherwise drops a __pycache__ next to
-# each scenario; the runner imports them as throwaway modules so caching
-# the bytecode is wasted clutter.
-sys.dont_write_bytecode = True
-
 HERE = Path(__file__).parent
 
 
@@ -56,20 +51,44 @@ def _time(label: str, fn):
     t0 = time.time()
     out = fn()
     elapsed = time.time() - t0
-    print(f"{label} wall: {elapsed:.2f}s")
+    print(f"{label} wall: {_fmt_wall(elapsed)}")
     return out, elapsed
 
 
+def _fmt_wall(s: float) -> str:
+    """Pick a unit so the wall time is nonzero at 2 decimals."""
+    if s >= 1.0:
+        return f"{s:.2f}s"
+    if s >= 1e-3:
+        return f"{s * 1e3:.2f}ms"
+    return f"{s * 1e6:.2f}µs"
+
+
 def main(scenario_name: str) -> None:
+    import os
+
     scenario_dir = (HERE / scenario_name).resolve()
     if not (scenario_dir / "scenario.py").is_file():
         sys.exit(f"missing {scenario_dir/'scenario.py'}")
     scen = _load(scenario_dir)
     meta = scen.META
 
+    # NEURON's HOC path resolution latches the cwd that's active at
+    # ``from neuron import h`` time. If the scenario needs to load HOC
+    # files from a particular directory (e.g. M&S 1996's ``demofig1.hoc``,
+    # which calls ``xopen("cells/j7.hoc")`` relative to its own location),
+    # it can declare a ``WORKING_DIR`` module-level attribute and we'll
+    # chdir into it before importing ``neuron``.
+    working_dir = getattr(scen, "WORKING_DIR", None)
+    if working_dir is not None:
+        os.chdir(working_dir)
+
     # --- NEURON ---------------------------------------------------------
+    # NB: scenarios load whatever they need themselves (stdrun.hoc for the
+    # synthetic cells, nrngui.hoc for HOC-driven ones). The runner used to
+    # preload stdrun, but that breaks any scenario whose own wrapper loads
+    # nrngui — NEURON's run-control state collides.
     from neuron import h as h_n
-    h_n.load_file("stdrun.hoc")
     n_out, w_n = _time("NEURON", lambda: scen.run(h_n))
     t_n, v_n = n_out["t_ms"], n_out["v_mV"]
 
@@ -85,9 +104,9 @@ def main(scenario_name: str) -> None:
 
     fig, ax = plt.subplots(figsize=(9, 5))
     ax.plot(t_n, v_n, lw=1.5,
-            label=f"NEURON (cable equation, {w_n:.2f}s)", color="C0")
+            label=f"NEURON (cable equation, {_fmt_wall(w_n)})", color="C0")
     ax.plot(t_f, v_f, lw=1.5,
-            label=f"fem_neuron (KNP-EMI 3D FEM, {w_f:.2f}s)",
+            label=f"fem_neuron (KNP-EMI 3D FEM, {_fmt_wall(w_f)})",
             color="C3", linestyle="--")
     if meta.get("stim_t_ms") is not None:
         ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":", lw=0.5,

@@ -24,6 +24,8 @@ META = {
 
 
 def run(h) -> dict:
+    h.load_file("stdrun.hoc")  # h.tstop / h.continuerun live in stdrun
+
     soma = h.Section(name="soma")
     soma.L = 1000.0
     soma.diam = 10.0

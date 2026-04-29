@@ -14,12 +14,22 @@ META = {
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
     "fem_config": {
-        "solver": {"direct_solver": True},
+        # Direct solver + LHS reuse stride. HH's gating variables make the
+        # LHS time-varying step-to-step, but the channel conductances change
+        # slowly relative to dt; reassembling every 10 steps amortizes the
+        # factor cost without measurably hurting V_m fidelity.
+        "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
+        # Tighter ECS box: the default 200 µm pad is generous (good for
+        # V_e probes far from the cell) but for a soma-only V_m demo we
+        # only need a few cell radii of ECS to stabilise the gauge.
+        "mesh": {"ecs_pad_um": 50.0},
     },
 }
 
 
 def run(h) -> dict:
+    h.load_file("stdrun.hoc")  # h.tstop / h.continuerun live in stdrun
+
     soma = h.Section(name="soma")
     soma.L = 50.0
     soma.diam = 50.0
