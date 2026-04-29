@@ -46,7 +46,7 @@ def rates(v, celsius):
 class HhGenerated(IonicModel):
     """Generated IonicModel for NMODL SUFFIX `hh`."""
 
-    def __init__(self, problem, *, tags=None, gnabar=0.12, gkbar=0.036, gl=0.0003, el=-54.3, nonspecific_carrier="Cl", celsius=6.3, time_steps_ODE=25):
+    def __init__(self, problem, *, tags=None, gnabar=0.12, gkbar=0.036, gl=0.0003, el=-54.3, ena=50.0, ek=-77.0, reversal_source="nmodl_assigned", nonspecific_carrier="Cl", celsius=6.3, time_steps_ODE=25):
         super().__init__(problem, tags)
         self.gnabar = float(gnabar)  # S/cm2
         self._gnabar_si = self.gnabar * 10000.0  # S/cm2 -> SI
@@ -56,6 +56,24 @@ class HhGenerated(IonicModel):
         self._gl_si = self.gl * 10000.0  # S/cm2 -> SI
         self.el = float(el)  # mV
         self._el_si = self.el * 0.001  # mV -> SI
+        # ena, ek: NEURON hh.mod's USEION declarations don't bind these to
+        # any specific value; they default to whatever the surrounding
+        # script sets (often 50/-77). With ``reversal_source ==
+        # "nmodl_assigned"`` (default) we use the values passed in here,
+        # matching NEURON's cell-script convention. With ``"nernst"`` we
+        # fall through to ``ion['E']`` which cgx computes from per-ion
+        # concentrations (different model: drifts as concentrations
+        # change, suitable for KNP-EMI long-timescale runs).
+        self.ena = float(ena)  # mV
+        self._ena_si = self.ena * 0.001
+        self.ek = float(ek)  # mV
+        self._ek_si = self.ek * 0.001
+        if reversal_source not in ("nmodl_assigned", "nernst"):
+            raise ValueError(
+                f"reversal_source must be 'nmodl_assigned' or 'nernst'; "
+                f"got {reversal_source!r}"
+            )
+        self.reversal_source = reversal_source
         self.nonspecific_carrier = nonspecific_carrier
         self.celsius = float(celsius)
         self.time_steps_ODE = int(time_steps_ODE)
@@ -96,12 +114,20 @@ class HhGenerated(IonicModel):
         name = ion['name']
         # cgx per-ion leak (zero out in problem config for exact NMODL semantics)
         g = ion['g_leak']
+        # Reversal potentials. NEURON's hh.mod USEION blocks just say
+        # "READ ena/ek" without binding them to concentrations; the
+        # surrounding cell script supplies them. Default behaviour here
+        # mirrors that: use the constant ena/ek passed at construction
+        # time. The ``"nernst"`` mode falls through to cgx's
+        # concentration-derived ``ion['E']``.
+        E_na = self._ena_si if self.reversal_source == "nmodl_assigned" else ion['E']
+        E_k = self._ek_si if self.reversal_source == "nmodl_assigned" else ion['E']
         if name == 'Na':
             g = g + self._gnabar_si * p._hh_m * p._hh_m * p._hh_m * p._hh_h
-            return g * (p.phi_m_prev - ion['E'])
+            return g * (p.phi_m_prev - E_na)
         if name == 'K':
             g = g + self._gkbar_si * p._hh_n * p._hh_n * p._hh_n * p._hh_n
-            return g * (p.phi_m_prev - ion['E'])
+            return g * (p.phi_m_prev - E_k)
         if name == self.nonspecific_carrier:
             return g * (p.phi_m_prev - ion['E']) + self._gl_si * (p.phi_m_prev - self._el_si)
         return self.zero
