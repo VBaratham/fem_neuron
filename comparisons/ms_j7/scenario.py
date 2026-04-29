@@ -39,11 +39,19 @@ META = {
         # MUMPS direct + LHS reuse every 10 steps gives ~7× over per-step
         # assembly without changing V_m outcomes.
         "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        # cylinder_cone (default) hits "Impossible to mesh periodic surface"
-        # on dense reconstructions like j7's 1500+ pt3d points. The
-        # polygonal_prism primitive uses N-gon prisms (~1% area error at
-        # N=12) — flat surfaces, gmsh-robust.
-        "mesh": {"primitive_shape": "polygonal_prism"},
+        "mesh": {
+            # cylinder_cone (default) hits "Impossible to mesh periodic
+            # surface" on dense reconstructions like j7's 1500+ pt3d
+            # points. polygonal_prism uses N-gon prisms (flat surfaces,
+            # gmsh-robust; ~1% area error at N=12).
+            "primitive_shape": "polygonal_prism",
+            # j7 has ~1500 pt3d points across 81 sections; many short
+            # segments inside long branches make the boolean fuse
+            # over-fragment, which then breaks gmsh's HXT 3D mesher.
+            # Simplify each section's polyline to its endpoints; loses
+            # axial curvature detail but keeps the gmsh build tractable.
+            "simplify_pt3d_polyline": True,
+        },
     },
 }
 
