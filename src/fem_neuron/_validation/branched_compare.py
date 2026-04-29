@@ -372,6 +372,13 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         problem.g_Cl_leak.value = 0.0
     elif scenario.mechanism == "hh":
         pass
+    elif scenario.mechanism == "hh_generated":
+        # M6-codegen translation of NEURON's hh.mod handles its own leak
+        # via the il = gl*(v - el) NMODL block; zero out cgx's per-ion
+        # leak conductances so we don't double-count.
+        problem.g_Na_leak.value = 0.0
+        problem.g_K_leak.value = 0.0
+        problem.g_Cl_leak.value = 0.0
     elif scenario.mechanism == "custom":
         # Heterogeneous / per-section dispatch path. Codegen-emitted
         # IonicModels handle membrane currents themselves (NMODL leak
@@ -503,6 +510,10 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     elif scenario.mechanism == "hh":
         from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
         hh = HodgkinHuxley(problem, use_Rush_Larsen=True, time_steps_ODE=25)
+        models = [hh]
+    elif scenario.mechanism == "hh_generated":
+        from fem_neuron.mechanisms._generated.hh import HhGenerated
+        hh = HhGenerated(problem, time_steps_ODE=25)
         models = [hh]
     problem.init_ionic_models(models)
     if any(hasattr(m, "update_gating_variables") for m in models):

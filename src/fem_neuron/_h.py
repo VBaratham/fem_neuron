@@ -981,9 +981,22 @@ class _HFacade:
         per_section_mechanisms: tuple = ()
         if all_uniform and len(ref._mechanisms) == 1:
             mech_name = next(iter(ref._mechanisms))
-            mechanism = "passive" if mech_name == "pas" else (
-                "hh" if mech_name == "hh" else "custom"
-            )
+            if mech_name == "pas":
+                mechanism = "passive"
+            elif mech_name == "hh":
+                # ``soma.insert("hh")`` routes to either cgx's hand-
+                # written ``HodgkinHuxley`` or the M6 codegen output
+                # of NEURON's bundled ``hh.mod``. The latter matches
+                # NEURON's exact gNa/gK/gL parameters; cgx-handwritten
+                # is the benedusi2024 paper's parameter set, which has
+                # ~5x smaller total leak. Default to neuron_codegen for
+                # NEURON-comparison fidelity.
+                if _fem_config.bio.hh_implementation == "neuron_codegen":
+                    mechanism = "hh_generated"
+                else:
+                    mechanism = "hh"
+            else:
+                mechanism = "custom"
         else:
             # Heterogeneous (or multi-mech-per-section) → per-section path.
             # Only kept sections get an entry; dropped sections' mechs

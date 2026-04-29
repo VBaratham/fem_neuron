@@ -21,7 +21,9 @@ PROBES_UM = tuple(
 META = {
     "title": "HH single compartment, 0.4 nA IClamp at soma(0.5)",
     "site": "soma(0.5)",
-    "stim_t_ms": 5.0,
+    # 50 ms pre-stim baseline so both backends reach steady state
+    # before the IClamp turns on (cgx HH τ_m ≈ 15 ms, NEURON HH ≈ 3 ms).
+    "stim_t_ms": 50.0,
     "fem_config": {
         # Direct solver + LHS reuse stride. HH's gating variables make the
         # LHS time-varying step-to-step, but the channel conductances change
@@ -56,15 +58,15 @@ def run(h) -> dict:
     h.pt3dadd(0.0, 0.0, L, diam, sec=soma)
 
     stim = h.IClamp(soma(0.5))
-    stim.delay = 5.0
-    stim.dur = 30.0
+    stim.delay = 50.0  # see META["stim_t_ms"]
+    stim.dur = 50.0
     stim.amp = 0.4
 
     v_vec = h.Vector().record(soma(0.5)._ref_v)
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
-    h.tstop = 30.0
+    h.tstop = 100.0
     h.dt = 0.025
     h.celsius = 6.3
     h.finitialize(-65.0)
