@@ -1,15 +1,20 @@
 # NEURON vs fem_neuron — side-by-side comparisons
 
 Each plot below runs the same `run(h)` function once with `from neuron
-import h` and once with `from fem_neuron import h`, and overlays the V_m
-trace. Each scenario lives in `comparisons/<name>/scenario.py`; the
-shared driver is `comparisons/runner.py`:
+import h` and once with `from fem_neuron import h`, and overlays both
+**V_m** at the recording site (top panel) and **V_e** at two ECS probes
+(bottom panel). Each scenario lives in `comparisons/<name>/scenario.py`;
+the shared driver is `comparisons/runner.py`:
 
 ```bash
 python comparisons/runner.py passive_cylinder
 python comparisons/runner.py hh_single
 python comparisons/runner.py ms_j7
 ```
+
+V_e on the NEURON side is the Holt-Koch line-source approximation
+applied to per-segment `i_membrane_`; on the fem_neuron side it's the
+solver's `phi_e` snapped to the nearest ECS DOF. Both end up in µV.
 
 These plots get regenerated as the simulator improves; the gap between
 the two traces is the headline regression metric.
