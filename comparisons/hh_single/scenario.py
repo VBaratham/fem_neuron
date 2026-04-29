@@ -11,12 +11,14 @@ from __future__ import annotations
 import numpy as np
 from fem_neuron.recording import record_v_e
 
-# 8 log-spaced radial probes 5–95 µm from the soma surface (which sits
-# at radius 25 µm, axially centered at z=25 with the pt3d below).
+# 12 log-spaced radial probes from just outside the soma surface
+# (r=25 µm) to just inside the ECS box wall (r ≈ 125 µm, default
+# ecs_pad=100). All at z=25 (soma's mid-axial plane via the pt3d below).
+import numpy as _np
 PROBES_UM = tuple(
-    (float(r), 0.0, 25.0)
-    for r in (30.0, 35.0, 42.0, 51.0, 62.0, 75.0, 92.0, 110.0)
+    (float(r), 0.0, 25.0) for r in _np.geomspace(28.0, 115.0, 12)
 )
+del _np
 
 META = {
     "title": "HH single compartment, 0.4 nA IClamp at soma(0.5)",

@@ -13,13 +13,14 @@ from fem_neuron.recording import record_v_e
 # V_e probe positions in the cylinder's own frame: cable along z,
 # centered at z=0. NEURON gets the same frame via the explicit pt3d
 # below; fem_neuron's branched mesher also lays single-section cables
-# along z so the two coordinate systems match. 8 log-spaced radii
-# from just outside the membrane (10 µm) to just inside the box wall
-# (~150 µm by default ecs_pad), all at z=0.
+# along z so the two coordinate systems match. 12 log-spaced radii
+# from just outside the membrane (6 µm) to just inside the box wall
+# at r=205 µm (radius + default ecs_pad of 200), all at z=0.
+import numpy as _np
 PROBES_UM = tuple(
-    (float(r), 0.0, 0.0)
-    for r in (10.0, 15.0, 22.0, 33.0, 50.0, 75.0, 110.0, 160.0)
+    (float(r), 0.0, 0.0) for r in _np.geomspace(6.0, 180.0, 12)
 )
+del _np
 
 META = {
     "title": "Passive cylinder, 0.5 nA IClamp at soma(0.5)",
