@@ -397,6 +397,14 @@ class _HFacade:
         self._v_init: float | None = None
         self._t_array: list[float] | None = None  # populated by run
 
+        # V_e probe positions registered before continuerun by callers
+        # using ``fem_neuron.recording.record_v_e``. The branched-cell
+        # path forwards these to ``BranchedScenario.probe_positions_um``;
+        # after the run, ``_last_v_e_xt_V`` holds the (n_t, n_probes)
+        # phi_e trace in volts so the recorder's ``.read()`` can return.
+        self._v_e_probes_um: list[tuple[float, float, float]] = []
+        self._last_v_e_xt_V = None
+
         # Auto-discover compiled-from-NMODL mechanisms in the CWD. Mirrors
         # NEURON's auto-detection of `./<arch>/.libs/libnrnmech.so` after
         # `nrnivmodl`. Users can also call `h.load_mechanisms(path)`
@@ -440,6 +448,17 @@ class _HFacade:
     def allsec(self):
         """Iterator over all sections, mirroring NEURON's ``h.allsec()``."""
         return iter(self._sections)
+
+    def _register_v_e_probes(self, positions_um) -> None:
+        """Register bulk-ECS V_e probe positions for the next continuerun.
+
+        Called from ``fem_neuron.recording.record_v_e``. Positions are in
+        microns, in the same frame as section pt3d. The branched-cell
+        runner snaps each probe to the nearest ECS DOF and writes the
+        time series back to ``self._last_v_e_xt_V``.
+        """
+        self._v_e_probes_um = [tuple(map(float, p)) for p in positions_um]
+        self._last_v_e_xt_V = None
 
     def load_file(self, path: str):
         """Load a HOC file. `stdrun.hoc` is a no-op (run-control library).
@@ -1125,6 +1144,7 @@ class _HFacade:
             ),
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
+            probe_positions_um=tuple(self._v_e_probes_um),
         )
         # MPI-safe tempdir: rank 0 creates, broadcasts path. All ranks
         # then operate on the same shared filesystem path so the
@@ -1169,6 +1189,12 @@ class _HFacade:
                 if idx is None or idx >= result.V_m_xt_V.shape[0]:
                     continue
                 vec._data = list(result.V_m_xt_V[idx, :] * 1e3)
+        # If the caller registered V_e probes (via record_v_e), stash the
+        # snapped phi_e trace so the recorder's .read() can pick it up.
+        v_e_xt_V = result.extra.get("V_e_probe_xt_V")
+        if v_e_xt_V is not None:
+            import numpy as _np
+            self._last_v_e_xt_V = _np.asarray(v_e_xt_V)
         self.t = float(t_stop)
 
     # --- everything else ---

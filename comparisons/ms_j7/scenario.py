@@ -5,7 +5,9 @@ the repo — run ``python comparisons/ms_j7/setup.py`` once to fetch from
 ModelDB 2488 and compile the NMODL mechanisms.
 
 The fig1b stimulus is a 0.07 nA step at the soma, on from t=5 ms; the
-original protocol runs 1 s, we shorten to 50 ms.
+original protocol runs 1 s, we shorten to 50 ms. Records V_m at
+``soma(0.5)`` and V_e at two ECS probes 50 µm and 200 µm from the
+cell's bounding-box centre.
 
 Run via ``python comparisons/runner.py ms_j7``.
 """
@@ -13,8 +15,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import numpy as np
+from fem_neuron.recording import record_v_e
 
 CELLS_DIR = (Path(__file__).parent / "cells").resolve()
+
+PROBES_UM = (
+    (50.0, 0.0, 0.0),
+    (200.0, 0.0, 0.0),
+)
 
 # The runner cd's here BEFORE importing neuron so NEURON's HOC path
 # resolution (which latches the cwd at import time) finds demofig1.hoc
@@ -25,6 +33,7 @@ META = {
     "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 50 ms",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
+    "probe_labels": ("50 µm", "200 µm"),
     "fem_config": {
         # Established from prior j7 calibration (memory `m4_5_perf_plan`):
         # MUMPS direct + LHS reuse every 10 steps gives ~7× over per-step
@@ -73,6 +82,7 @@ def run(h) -> dict:
 
     v_vec = h.Vector().record(soma(0.5)._ref_v)
     t_vec = h.Vector().record(h._ref_t)
+    v_e_rec = record_v_e(h, PROBES_UM)
 
     h.tstop = 50.0
     h.dt = 0.025
@@ -83,4 +93,6 @@ def run(h) -> dict:
     return {
         "t_ms": np.asarray(t_vec.to_python()),
         "v_mV": np.asarray(v_vec.to_python()),
+        "v_e_uV": v_e_rec.read(),
+        "probes_um": np.asarray(PROBES_UM),
     }

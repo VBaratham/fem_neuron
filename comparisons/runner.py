@@ -99,10 +99,18 @@ def main(scenario_name: str) -> None:
         f_out, w_f = _time("fem_neuron", lambda: scen.run(h_f))
     t_f, v_f = f_out["t_ms"], f_out["v_mV"]
 
-    np.savez(scenario_dir / "trace_neuron.npz", t_ms=t_n, v_mV=v_n, wall_s=w_n)
-    np.savez(scenario_dir / "trace_fem.npz", t_ms=t_f, v_mV=v_f, wall_s=w_f)
+    v_e_n = n_out["v_e_uV"]
+    v_e_f = f_out["v_e_uV"]
+    np.savez(scenario_dir / "trace_neuron.npz",
+             t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n, wall_s=w_n)
+    np.savez(scenario_dir / "trace_fem.npz",
+             t_ms=t_f, v_mV=v_f, v_e_uV=v_e_f, wall_s=w_f)
 
-    fig, ax = plt.subplots(figsize=(9, 5))
+    fig, (ax, ax_e) = plt.subplots(
+        2, 1, figsize=(9, 8), sharex=True,
+        gridspec_kw={"height_ratios": [3, 2]},
+    )
+
     ax.plot(t_n, v_n, lw=1.5,
             label=f"NEURON (cable equation, {_fmt_wall(w_n)})", color="C0")
     ax.plot(t_f, v_f, lw=1.5,
@@ -112,11 +120,30 @@ def main(scenario_name: str) -> None:
         ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":", lw=0.5,
                    alpha=0.6,
                    label=f"IClamp on (t={float(meta['stim_t_ms']):g} ms)")
-    ax.set_xlabel("t (ms)")
     ax.set_ylabel(f"V_m at {meta['site']} (mV)")
     ax.set_title(meta["title"])
     ax.legend(loc="best", fontsize=9)
     ax.grid(alpha=0.3)
+
+    labels = meta.get("probe_labels") or [
+        f"probe {i}" for i in range(v_e_n.shape[1])
+    ]
+    cmap_n = plt.cm.Blues(np.linspace(0.5, 0.9, v_e_n.shape[1]))
+    cmap_f = plt.cm.Reds(np.linspace(0.5, 0.9, v_e_f.shape[1]))
+    for j, lab in enumerate(labels):
+        ax_e.plot(t_n, v_e_n[:, j], lw=1.4, color=cmap_n[j],
+                  label=f"NEURON LSA — {lab}")
+        ax_e.plot(t_f, v_e_f[:, j], lw=1.4, color=cmap_f[j],
+                  linestyle="--",
+                  label=f"fem_neuron — {lab}")
+    if meta.get("stim_t_ms") is not None:
+        ax_e.axvline(float(meta["stim_t_ms"]), color="k", ls=":",
+                     lw=0.5, alpha=0.6)
+    ax_e.set_ylabel("V_e (µV)")
+    ax_e.set_xlabel("t (ms)")
+    ax_e.legend(loc="best", fontsize=8)
+    ax_e.grid(alpha=0.3)
+
     plt.tight_layout()
     out = scenario_dir / "overlay.png"
     plt.savefig(out, dpi=140)

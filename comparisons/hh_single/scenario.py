@@ -1,28 +1,35 @@
 """Hodgkin-Huxley single compartment + IClamp.
 
 A 50 µm × 50 µm soma-only section with NEURON's classic ``hh`` mechanism;
-0.4 nA step → single action potential.
+0.4 nA step → single action potential. Records V_m at the soma centre
+and V_e at two ECS probes 30 µm and 75 µm radially from the soma axis,
+both at the soma's mid-axial plane.
 
-Run via ``python comparisons/runner.py hh_single``. The runner calls
-``run(h)`` once with NEURON's h and once with fem_neuron's h.
+Run via ``python comparisons/runner.py hh_single``.
 """
 from __future__ import annotations
 import numpy as np
+from fem_neuron.recording import record_v_e
+
+PROBES_UM = (
+    (30.0, 0.0, 25.0),
+    (75.0, 0.0, 25.0),
+)
 
 META = {
     "title": "HH single compartment, 0.4 nA IClamp at soma(0.5)",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
+    "probe_labels": ("30 µm radial", "75 µm radial"),
     "fem_config": {
         # Direct solver + LHS reuse stride. HH's gating variables make the
         # LHS time-varying step-to-step, but the channel conductances change
         # slowly relative to dt; reassembling every 10 steps amortizes the
-        # factor cost without measurably hurting V_m fidelity.
+        # factor cost.
         "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        # Tighter ECS box: the default 200 µm pad is generous (good for
-        # V_e probes far from the cell) but for a soma-only V_m demo we
-        # only need a few cell radii of ECS to stabilise the gauge.
-        "mesh": {"ecs_pad_um": 50.0},
+        # Larger ECS box than the radius-2 default so the V_e probe at
+        # 75 µm radial sits comfortably inside the bulk ECS.
+        "mesh": {"ecs_pad_um": 100.0},
     },
 }
 
@@ -38,6 +45,15 @@ def run(h) -> dict:
     soma.nseg = 1
     soma.insert("hh")
 
+    # See passive_cylinder/scenario.py — float() the geometry args before
+    # handing them to pt3dadd; NEURON's HOC-wrapped attributes behave
+    # subtly different from plain Python floats.
+    L = float(soma.L)
+    diam = float(soma.diam)
+    h.pt3dclear(sec=soma)
+    h.pt3dadd(0.0, 0.0, 0.0, diam, sec=soma)
+    h.pt3dadd(0.0, 0.0, L, diam, sec=soma)
+
     stim = h.IClamp(soma(0.5))
     stim.delay = 5.0
     stim.dur = 30.0
@@ -45,6 +61,7 @@ def run(h) -> dict:
 
     v_vec = h.Vector().record(soma(0.5)._ref_v)
     t_vec = h.Vector().record(h._ref_t)
+    v_e_rec = record_v_e(h, PROBES_UM)
 
     h.tstop = 30.0
     h.dt = 0.025
@@ -55,4 +72,6 @@ def run(h) -> dict:
     return {
         "t_ms": np.asarray(t_vec.to_python()),
         "v_mV": np.asarray(v_vec.to_python()),
+        "v_e_uV": v_e_rec.read(),
+        "probes_um": np.asarray(PROBES_UM),
     }
