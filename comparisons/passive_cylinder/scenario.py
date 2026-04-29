@@ -25,21 +25,11 @@ META = {
     "stim_t_ms": 5.0,
     "probe_labels": ("25 µm radial", "100 µm radial"),
     "fem_config": {
-        # MUMPS factor cost is small for this <2k-DOF mesh and matches the
-        # branched-cell path used by the M&S scenario. reuse_lhs_matrix=True
-        # is safe here because the LHS for a purely linear passive problem
-        # never changes step-to-step.
+        # MUMPS factor cost is small for this <2k-DOF mesh.
+        # reuse_lhs_matrix=True is safe because the LHS for a purely
+        # linear passive problem never changes step-to-step.
         "solver": {"direct_solver": True, "reuse_lhs_matrix": True},
     },
-    # Known regression: ``iclamp_method`` defaults to ``neumann``, which on
-    # a single-section passive scenario distributes the injected current
-    # uniformly across the WHOLE soma membrane (gamma_tag = TAG_MEMBRANE).
-    # That preserves V_m fidelity vs the cable equation (Δ ~0.2 mV) but
-    # gives a near-zero phi_e gradient — so ``fem_neuron`` V_e at the
-    # probes reads ~0 µV vs NEURON LSA's expected ~1 µV. Switching to
-    # ``iclamp_method = "bulk_source"`` recovers V_e but introduces a ~7 mV
-    # V_m offset; localised Neumann (apply current on a small facet
-    # sub-region rather than the whole membrane tag) is the proper fix.
 }
 
 

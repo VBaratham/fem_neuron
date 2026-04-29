@@ -221,7 +221,7 @@ class SolverConfig(_OptionGroup):
     reassemble_lhs_every: int = 1
     reuse_lhs_matrix: bool = False
     ksp_nonzero_initial_guess: bool = True
-    iclamp_method: str = "neumann"
+    iclamp_method: str = "bulk_source"
     iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
 
     _CHOICES: ClassVar = {
@@ -264,12 +264,17 @@ class SolverConfig(_OptionGroup):
         ),
         "iclamp_method": (
             "How IClamp current is injected into the FEM solve. "
-            "'bulk_source' sets ``problem.f_phi_i`` to a volumetric "
-            "source in a small ICS region near the IClamp's 3D "
-            "position. 'neumann' (default) places the current as a "
-            "Neumann condition at the membrane facets of the "
-            "IClamp's section, matching NEURON's 'current at a 1D "
-            "node' semantics."
+            "'bulk_source' (default) sets ``problem.f_phi_i`` to a "
+            "volumetric source in a small ICS region near the "
+            "IClamp's 3D position — gives a localised phi_e gradient, "
+            "so FEM V_e tracks NEURON's LSA. The historical iterative-"
+            "solver convergence failure of bulk_source at >30 sections "
+            "(KSP rtol = 1e-8 stop kicking in before the source signal "
+            "is resolved) is sidestepped by ``direct_solver=True``, "
+            "which is the default for cells with >10 sections. "
+            "'neumann' applies the current as a Neumann flux on the "
+            "entire ``gamma_tag`` membrane, which smears phi_e for "
+            "single-section cells but is well-conditioned at any scale."
         ),
         "iclamp_inj_radius_um": (
             "Injection sphere radius (µm) for the bulk_source IClamp. "
