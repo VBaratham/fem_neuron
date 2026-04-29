@@ -1,4 +1,4 @@
-"""Run a scenario through both NEURON and fem_neuron, then overlay V_m.
+"""Run a scenario through both NEURON and fem_neuron, then overlay V_m and V_e.
 
 Each scenario is a Python module ``scenario.py`` inside its own directory
 under ``comparisons/``. The module exposes:
@@ -17,15 +17,23 @@ under ``comparisons/``. The module exposes:
         # set h.tstop / h.dt / h.celsius, call h.finitialize and
         # h.continuerun, then extract the recorded vectors into numpy
         # arrays and return:
-        return {"t_ms": np.ndarray, "v_mV": np.ndarray}
+        return {"t_ms":     np.ndarray,             # (n_t,)
+                "v_mV":     np.ndarray,             # (n_t,)
+                "v_e_uV":   np.ndarray,             # (n_t, n_probes)
+                "probes_um": np.ndarray}            # (n_probes, 3)
 
 The runner imports the scenario, calls ``run(h)`` once with NEURON's h
-and once with fem_neuron's h, and overlays the two traces.
+and once with fem_neuron's h, and overlays:
+
+  - V_m (top)
+  - V_e(t) at the *nearest* probe (cell-radial-distance-wise)
+  - V_e(t) at the *farthest* probe
+  - V_e(r) snapshot at end-of-run, with all probes sorted by radial dist
 
 Usage::
 
     python comparisons/runner.py passive_cylinder
-    python comparisons/runner.py hh_single
+    python comparisons/runner.py hh_single --replot   # just re-plot from saved npz
 """
 from __future__ import annotations
 import argparse, importlib.util, sys, time
@@ -64,7 +72,121 @@ def _fmt_wall(s: float) -> str:
     return f"{s * 1e6:.2f}µs"
 
 
-def main(scenario_name: str) -> None:
+def _radial_distance_um(probes_um: np.ndarray) -> np.ndarray:
+    """Return cell-radial distance for each probe.
+
+    Assumes the cell is centred near the origin and oriented roughly
+    along z; we use the xy-projected magnitude. Good enough for the
+    single-section demos where pt3d is along z, and adequate for M&S
+    j7 if the IClamp's soma sits near (0,0,0) in the HOC frame.
+    """
+    p = np.asarray(probes_um, dtype=np.float64)
+    return np.linalg.norm(p[:, :2], axis=1)
+
+
+def _plot_overlay(
+    scenario_dir: Path,
+    meta: dict,
+    t_n, v_n, v_e_n, w_n,
+    t_f, v_f, v_e_f, w_f,
+    probes_um,
+):
+    radii = _radial_distance_um(probes_um)
+    order = np.argsort(radii)
+    near_idx = int(order[0])
+    far_idx = int(order[-1])
+    t_end_idx = -1
+
+    fig, axes = plt.subplots(
+        4, 1, figsize=(9, 12),
+        gridspec_kw={"height_ratios": [3, 2, 2, 2]},
+    )
+    ax_vm, ax_near, ax_far, ax_radial = axes
+
+    # --- V_m ---
+    ax_vm.plot(t_n, v_n, lw=1.5,
+               label=f"NEURON (cable equation, {_fmt_wall(w_n)})", color="C0")
+    ax_vm.plot(t_f, v_f, lw=1.5,
+               label=f"fem_neuron (KNP-EMI 3D FEM, {_fmt_wall(w_f)})",
+               color="C3", linestyle="--")
+    if meta.get("stim_t_ms") is not None:
+        for ax in axes[:3]:
+            ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":",
+                       lw=0.5, alpha=0.6)
+        # Add a proxy artist for the IClamp marker so it shows up in the
+        # V_m legend without affecting the existing line entries.
+        ax_vm.plot([], [], color="k", ls=":", lw=0.5, alpha=0.6,
+                   label=f"IClamp on (t={float(meta['stim_t_ms']):g} ms)")
+    ax_vm.set_ylabel(f"V_m at {meta['site']} (mV)")
+    ax_vm.set_title(meta["title"])
+    ax_vm.legend(loc="best", fontsize=9)
+    ax_vm.grid(alpha=0.3)
+
+    # --- V_e(t) at near probe ---
+    _plot_v_e_t(ax_near, t_n, v_e_n[:, near_idx], t_f, v_e_f[:, near_idx],
+                radii[near_idx], probes_um[near_idx])
+    # --- V_e(t) at far probe ---
+    _plot_v_e_t(ax_far, t_n, v_e_n[:, far_idx], t_f, v_e_f[:, far_idx],
+                radii[far_idx], probes_um[far_idx])
+    ax_far.set_xlabel("t (ms)")
+
+    # --- V_e(r) at end of run ---
+    r_sorted = radii[order]
+    v_e_n_end = v_e_n[t_end_idx, order]
+    v_e_f_end = v_e_f[t_end_idx, order]
+    ax_radial.plot(r_sorted, v_e_n_end, marker="o", lw=1.5, color="C0",
+                   label="NEURON (LSA)")
+    ax_radial.plot(r_sorted, v_e_f_end, marker="s", lw=1.5, color="C3",
+                   linestyle="--", label="fem_neuron")
+    ax_radial.set_xscale("log")
+    # Use linear y so sign changes are visible (V_e can go negative).
+    ax_radial.set_xlabel("radial distance from cell axis (µm)")
+    ax_radial.set_ylabel(f"V_e at t=tstop (µV)")
+    ax_radial.legend(loc="best", fontsize=9)
+    ax_radial.grid(alpha=0.3, which="both")
+
+    plt.tight_layout()
+    out = scenario_dir / "overlay.png"
+    plt.savefig(out, dpi=140)
+    plt.close(fig)
+    print(f"saved {out}")
+
+
+def _plot_v_e_t(ax, t_n, v_e_n_one, t_f, v_e_f_one, r_um, xyz_um):
+    label_loc = f"r={r_um:.1f} µm  ({xyz_um[0]:.0f}, {xyz_um[1]:.0f}, {xyz_um[2]:.0f}) µm"
+    ax.plot(t_n, v_e_n_one, lw=1.4, color="C0",
+            label=f"NEURON LSA")
+    ax.plot(t_f, v_e_f_one, lw=1.4, color="C3", linestyle="--",
+            label=f"fem_neuron")
+    ax.set_ylabel(f"V_e (µV)\n{label_loc}", fontsize=9)
+    ax.legend(loc="best", fontsize=9)
+    ax.grid(alpha=0.3)
+
+
+def _replot(scenario_dir: Path, meta: dict) -> None:
+    n = np.load(scenario_dir / "trace_neuron.npz")
+    f = np.load(scenario_dir / "trace_fem.npz")
+    if "probes_um" in n.files:
+        probes_um = n["probes_um"]
+    elif "probes_um" in f.files:
+        probes_um = f["probes_um"]
+    else:
+        # Old npz from before probe positions were saved — fall back to
+        # the scenario module's PROBES_UM constant.
+        scen = _load(scenario_dir)
+        probes_um = np.asarray(scen.PROBES_UM, dtype=np.float64)
+    _plot_overlay(
+        scenario_dir, meta,
+        t_n=n["t_ms"], v_n=n["v_mV"], v_e_n=n["v_e_uV"], w_n=float(n["wall_s"]),
+        t_f=f["t_ms"], v_f=f["v_mV"], v_e_f=f["v_e_uV"], w_f=float(f["wall_s"]),
+        probes_um=probes_um,
+    )
+    v_n, v_f = n["v_mV"], f["v_mV"]
+    print(f"V_m at t=tstop: NEURON {v_n[-1]:.3f} mV, FEM {v_f[-1]:.3f} mV "
+          f"(Δ {v_f[-1]-v_n[-1]:+.3f} mV)")
+
+
+def main(scenario_name: str, replot: bool = False) -> None:
     import os
 
     scenario_dir = (HERE / scenario_name).resolve()
@@ -72,6 +194,10 @@ def main(scenario_name: str) -> None:
         sys.exit(f"missing {scenario_dir/'scenario.py'}")
     scen = _load(scenario_dir)
     meta = scen.META
+
+    if replot:
+        _replot(scenario_dir, meta)
+        return
 
     # NEURON's HOC path resolution latches the cwd that's active at
     # ``from neuron import h`` time. If the scenario needs to load HOC
@@ -94,70 +220,31 @@ def main(scenario_name: str) -> None:
         )
 
     # --- NEURON ---------------------------------------------------------
-    # NB: scenarios load whatever they need themselves (stdrun.hoc for the
-    # synthetic cells, nrngui.hoc for HOC-driven ones). The runner used to
-    # preload stdrun, but that breaks any scenario whose own wrapper loads
-    # nrngui — NEURON's run-control state collides.
     from neuron import h as h_n
     n_out, w_n = _time("NEURON", lambda: scen.run(h_n))
-    t_n, v_n = n_out["t_ms"], n_out["v_mV"]
+    t_n, v_n, v_e_n = n_out["t_ms"], n_out["v_mV"], n_out["v_e_uV"]
+    probes_um = np.asarray(n_out["probes_um"], dtype=np.float64)
 
     # --- fem_neuron -----------------------------------------------------
     from fem_neuron import h as h_f
     from fem_neuron.config import config as fem_cfg
     with fem_cfg.override(meta.get("fem_config")):
         f_out, w_f = _time("fem_neuron", lambda: scen.run(h_f))
-    t_f, v_f = f_out["t_ms"], f_out["v_mV"]
+    t_f, v_f, v_e_f = f_out["t_ms"], f_out["v_mV"], f_out["v_e_uV"]
 
-    v_e_n = n_out["v_e_uV"]
-    v_e_f = f_out["v_e_uV"]
     np.savez(scenario_dir / "trace_neuron.npz",
-             t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n, wall_s=w_n)
+             t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
+             probes_um=probes_um, wall_s=w_n)
     np.savez(scenario_dir / "trace_fem.npz",
-             t_ms=t_f, v_mV=v_f, v_e_uV=v_e_f, wall_s=w_f)
+             t_ms=t_f, v_mV=v_f, v_e_uV=v_e_f,
+             probes_um=probes_um, wall_s=w_f)
 
-    fig, (ax, ax_e) = plt.subplots(
-        2, 1, figsize=(9, 8), sharex=True,
-        gridspec_kw={"height_ratios": [3, 2]},
+    _plot_overlay(
+        scenario_dir, meta,
+        t_n=t_n, v_n=v_n, v_e_n=v_e_n, w_n=w_n,
+        t_f=t_f, v_f=v_f, v_e_f=v_e_f, w_f=w_f,
+        probes_um=probes_um,
     )
-
-    ax.plot(t_n, v_n, lw=1.5,
-            label=f"NEURON (cable equation, {_fmt_wall(w_n)})", color="C0")
-    ax.plot(t_f, v_f, lw=1.5,
-            label=f"fem_neuron (KNP-EMI 3D FEM, {_fmt_wall(w_f)})",
-            color="C3", linestyle="--")
-    if meta.get("stim_t_ms") is not None:
-        ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":", lw=0.5,
-                   alpha=0.6,
-                   label=f"IClamp on (t={float(meta['stim_t_ms']):g} ms)")
-    ax.set_ylabel(f"V_m at {meta['site']} (mV)")
-    ax.set_title(meta["title"])
-    ax.legend(loc="best", fontsize=9)
-    ax.grid(alpha=0.3)
-
-    labels = meta.get("probe_labels") or [
-        f"probe {i}" for i in range(v_e_n.shape[1])
-    ]
-    cmap_n = plt.cm.Blues(np.linspace(0.5, 0.9, v_e_n.shape[1]))
-    cmap_f = plt.cm.Reds(np.linspace(0.5, 0.9, v_e_f.shape[1]))
-    for j, lab in enumerate(labels):
-        ax_e.plot(t_n, v_e_n[:, j], lw=1.4, color=cmap_n[j],
-                  label=f"NEURON LSA — {lab}")
-        ax_e.plot(t_f, v_e_f[:, j], lw=1.4, color=cmap_f[j],
-                  linestyle="--",
-                  label=f"fem_neuron — {lab}")
-    if meta.get("stim_t_ms") is not None:
-        ax_e.axvline(float(meta["stim_t_ms"]), color="k", ls=":",
-                     lw=0.5, alpha=0.6)
-    ax_e.set_ylabel("V_e (µV)")
-    ax_e.set_xlabel("t (ms)")
-    ax_e.legend(loc="best", fontsize=8)
-    ax_e.grid(alpha=0.3)
-
-    plt.tight_layout()
-    out = scenario_dir / "overlay.png"
-    plt.savefig(out, dpi=140)
-    print(f"saved {out}")
     print(f"V_m at t=tstop: NEURON {v_n[-1]:.3f} mV, FEM {v_f[-1]:.3f} mV "
           f"(Δ {v_f[-1]-v_n[-1]:+.3f} mV)")
 
@@ -165,5 +252,8 @@ def main(scenario_name: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("scenario", help="scenario directory name")
+    parser.add_argument("--replot", action="store_true",
+                        help="Skip the simulation; just regenerate "
+                             "overlay.png from existing trace_*.npz files")
     args = parser.parse_args()
-    main(args.scenario)
+    main(args.scenario, replot=args.replot)

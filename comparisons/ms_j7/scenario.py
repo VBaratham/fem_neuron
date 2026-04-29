@@ -19,9 +19,12 @@ from fem_neuron.recording import record_v_e
 
 CELLS_DIR = (Path(__file__).parent / "cells").resolve()
 
-PROBES_UM = (
-    (50.0, 0.0, 0.0),
-    (200.0, 0.0, 0.0),
+# 8 log-spaced radial probes from 30 µm to 300 µm in the cell's HOC
+# frame, all at z=0. j7's soma sits near (0,0,0) in the ModelDB cell
+# file so x is the relevant radial coordinate.
+PROBES_UM = tuple(
+    (float(r), 0.0, 0.0)
+    for r in (30.0, 50.0, 80.0, 130.0, 200.0, 300.0, 450.0, 700.0)
 )
 
 # The runner cd's here BEFORE importing neuron so NEURON's HOC path

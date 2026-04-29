@@ -11,16 +11,17 @@ from __future__ import annotations
 import numpy as np
 from fem_neuron.recording import record_v_e
 
-PROBES_UM = (
-    (30.0, 0.0, 25.0),
-    (75.0, 0.0, 25.0),
+# 8 log-spaced radial probes 5–95 µm from the soma surface (which sits
+# at radius 25 µm, axially centered at z=25 with the pt3d below).
+PROBES_UM = tuple(
+    (float(r), 0.0, 25.0)
+    for r in (30.0, 35.0, 42.0, 51.0, 62.0, 75.0, 92.0, 110.0)
 )
 
 META = {
     "title": "HH single compartment, 0.4 nA IClamp at soma(0.5)",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
-    "probe_labels": ("30 µm radial", "75 µm radial"),
     "fem_config": {
         # Direct solver + LHS reuse stride. HH's gating variables make the
         # LHS time-varying step-to-step, but the channel conductances change
