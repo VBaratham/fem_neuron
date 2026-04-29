@@ -47,6 +47,10 @@ config.mesh.primitive_shape = "polygonal_prism"
 config.mesh.cross_section_n = 8
 config.mesh.h_membrane_um = 3.0
 config.mesh.simplify_pt3d_polyline = True
+# Match the 50ms-validated config: direct solver + stride=10. MUMPS
+# supports MPI parallelism natively, so this should scale.
+config.solver.direct_solver = True
+config.solver.reassemble_lhs_every = 10
 
 wrapper = ms_dir / "_mpi_wrapper.hoc"
 if RANK == 0:
