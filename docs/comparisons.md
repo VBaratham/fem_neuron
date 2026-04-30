@@ -9,6 +9,7 @@ the shared driver is `comparisons/runner.py`:
 ```bash
 python comparisons/runner.py passive_cylinder
 python comparisons/runner.py hh_single
+python comparisons/runner.py hh_cable
 python comparisons/runner.py ms_j7
 ```
 
