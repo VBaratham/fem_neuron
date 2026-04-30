@@ -177,10 +177,6 @@ For everything else (standard channels, synapses, real-cell morphologies, HOC-ba
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Vyassa Baratham.
-
-The vendored [hherlyng/knp-emi-cgx](https://github.com/hherlyng/knp-emi-cgx)
-under `src/fem_neuron/_vendor/cgx/` is also MIT (see its own `LICENSE` file).
-Other runtime dependencies — NEURON (BSD), PETSc (BSD), gmsh (GPL, used via
-its Python API), FEniCSx (LGPL) — are accessed through their public
-interfaces only and don't affect this project's MIT licensing.
+MIT — see [`LICENSE`](LICENSE). The vendored
+[hherlyng/knp-emi-cgx](https://github.com/hherlyng/knp-emi-cgx) under
+`src/fem_neuron/_vendor/cgx/` is also MIT and ships with its own `LICENSE`.
