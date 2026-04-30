@@ -1,6 +1,6 @@
-"""Hodgkin-Huxley cable + IClamp at one end → propagating AP.
+"""Hodgkin-Huxley cylinder + IClamp at one end → propagating AP.
 
-A 500 µm × 2 µm axon-like cable with 21 segments, HH everywhere. A
+A 500 µm × 2 µm axon-like cylinder with 21 segments, HH everywhere. A
 brief 1 ms × 1 nA pulse at sec(0) (z=0) triggers an AP at one end; we
 record V_m at the middle (sec(0.5), z=250) and V_e probes radially out
 from the same axial position. As the AP propagates past the midpoint
@@ -8,7 +8,7 @@ the V_e signal shows a biphasic deflection (Na sink then K source) —
 the classic LSA dipole signature that a single-compartment cell can't
 produce by KCL.
 
-Run via ``python comparisons/runner.py hh_cable``.
+Run via ``python comparisons/runner.py hh_cylinder``.
 """
 from __future__ import annotations
 import numpy as np
@@ -26,7 +26,7 @@ PROBES_UM = tuple(
 del _np
 
 META = {
-    "title": "HH cable, 1 ms × 1 nA pulse at sec(0) → propagating AP",
+    "title": "HH cylinder, 1 ms × 1 nA pulse at sec(0) → propagating AP",
     "site": "soma(0.5)",  # cable middle, z=250
     "stim_t_ms": 5.0,
     "stim_amp_nA": 1.0,

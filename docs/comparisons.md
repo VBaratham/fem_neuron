@@ -8,8 +8,7 @@ the shared driver is `comparisons/runner.py`:
 
 ```bash
 python comparisons/runner.py passive_cylinder
-python comparisons/runner.py hh_single
-python comparisons/runner.py hh_cable
+python comparisons/runner.py hh_cylinder
 python comparisons/runner.py ms_j7
 ```
 
@@ -46,33 +45,16 @@ the two traces is the headline regression metric.
 > point. Both backends are internally consistent, just different
 > spatial discretizations of "current at a node."
 
-## hh_single
+## hh_cylinder
 
-Single soma compartment, classic Hodgkin-Huxley mechanism, 0.4 nA step.
-
-[`comparisons/hh_single/scenario.py`](../comparisons/hh_single/scenario.py)
-
-![hh_single overlay](../comparisons/hh_single/overlay.png)
-
-> **Why hh_single's V_e LSA looks flat through the AP:** with a single
-> compartment, KCL forces total transmembrane current to equal the
-> IClamp at all times (no axial currents to absorb the difference).
-> i_membrane_ ≡ I_clamp throughout, so the LSA on it is flat post-stim
-> by construction. The AP shows up in V_m and in the FEM solve (via
-> 3D non-isopotential geometry effects) but cannot show up in LSA on
-> a single point segment. See ``hh_cable`` for a multi-compartment
-> scenario that does produce a propagating dipole.
-
-## hh_cable
-
-500 µm × 2 µm axon-like cable with HH, 21 segments. Brief 1 ms × 1 nA
+500 µm × 2 µm axon-like cylinder with HH, 21 segments. Brief 1 ms × 1 nA
 pulse at sec(0) triggers an AP that propagates to the middle. As the
 AP wavefront passes the recording site, the V_e probe sees the classic
 biphasic dipole (Na sink leading, K source trailing).
 
-[`comparisons/hh_cable/scenario.py`](../comparisons/hh_cable/scenario.py)
+[`comparisons/hh_cylinder/scenario.py`](../comparisons/hh_cylinder/scenario.py)
 
-![hh_cable overlay](../comparisons/hh_cable/overlay.png)
+![hh_cylinder overlay](../comparisons/hh_cylinder/overlay.png)
 
 ## ms_j7
 
