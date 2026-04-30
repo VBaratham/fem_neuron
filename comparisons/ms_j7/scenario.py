@@ -40,6 +40,8 @@ META = {
     "title": "M&S 1996 j7 (L4 spiny stellate), fig1b 40 ms @ 0.07 nA, 37°C",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
+    "stim_amp_nA": 0.07,
+    "stim_dur_ms": 900.0,
     "fem_config": {
         # Established from prior j7 calibration (memory `m4_5_perf_plan`):
         # MUMPS direct + LHS reuse every 10 steps gives ~7× over per-step

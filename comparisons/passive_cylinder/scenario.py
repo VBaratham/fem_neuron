@@ -27,6 +27,8 @@ META = {
     "title": "Passive cylinder, 0.5 nA IClamp at soma(0.5)",
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
+    "stim_amp_nA": 0.5,
+    "stim_dur_ms": 50.0,
     "fem_config": {
         # MUMPS factor cost stays small if we coarsen the bulk-ECS
         # mesh aggressively (most of the box is just void).

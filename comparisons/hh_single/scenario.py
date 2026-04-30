@@ -31,6 +31,8 @@ META = {
     # to settle. (Earlier this was set to 50 ms because cgx-handwritten
     # HH had a 5x smaller leak and τ_m ≈ 15 ms.)
     "stim_t_ms": 5.0,
+    "stim_amp_nA": 0.4,
+    "stim_dur_ms": 30.0,
     "fem_config": {
         # Direct solver + LHS reuse stride. HH's gating variables make the
         # LHS time-varying step-to-step, but the channel conductances change

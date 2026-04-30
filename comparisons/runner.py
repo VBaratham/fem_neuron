@@ -97,16 +97,53 @@ def _plot_overlay(
     far_idx = int(order[-1])
     t_end_idx = -1
 
-    # Layout: V_m on top (full width), V_e(t) near + far side-by-side in
-    # the middle row, V_e(r) on the bottom (full width).
-    fig = plt.figure(figsize=(11, 11))
+    # Layout: thin stimulus panel on top, V_m below (full width), then
+    # V_e(t) near + far side-by-side, then V_e(r) full-width on the
+    # bottom.
+    fig = plt.figure(figsize=(11, 11.5))
     gs = fig.add_gridspec(
-        3, 2, height_ratios=[3, 2, 2], hspace=0.35, wspace=0.25,
+        4, 2, height_ratios=[0.8, 3, 2, 2], hspace=0.30, wspace=0.25,
     )
-    ax_vm = fig.add_subplot(gs[0, :])
-    ax_near = fig.add_subplot(gs[1, 0])
-    ax_far = fig.add_subplot(gs[1, 1])
-    ax_radial = fig.add_subplot(gs[2, :])
+    ax_stim = fig.add_subplot(gs[0, :])
+    ax_vm = fig.add_subplot(gs[1, :], sharex=ax_stim)
+    ax_near = fig.add_subplot(gs[2, 0], sharex=ax_stim)
+    ax_far = fig.add_subplot(gs[2, 1], sharex=ax_stim)
+    ax_radial = fig.add_subplot(gs[3, :])
+
+    # --- Stimulus (thin panel on top, hides from V_m's x axis) ---
+    stim_t_ms = meta.get("stim_t_ms")
+    stim_amp_nA = meta.get("stim_amp_nA")
+    stim_dur_ms = meta.get("stim_dur_ms")
+    t_max = float(max(t_n[-1], t_f[-1]))
+    if stim_t_ms is not None and stim_amp_nA is not None:
+        stim_off_ms = min(
+            t_max,
+            stim_t_ms + stim_dur_ms if stim_dur_ms is not None else t_max,
+        )
+        # Build a step function over [0, t_max] that's 0 outside
+        # [stim_t_ms, stim_off_ms] and stim_amp_nA inside.
+        if stim_off_ms >= t_max:
+            t_edge = np.array(
+                [0.0, stim_t_ms, stim_t_ms, t_max]
+            )
+            i_edge = np.array(
+                [0.0, 0.0, stim_amp_nA, stim_amp_nA]
+            )
+        else:
+            t_edge = np.array(
+                [0.0, stim_t_ms, stim_t_ms, stim_off_ms, stim_off_ms, t_max]
+            )
+            i_edge = np.array(
+                [0.0, 0.0, stim_amp_nA, stim_amp_nA, 0.0, 0.0]
+            )
+        ax_stim.plot(t_edge, i_edge, color="k", lw=1.4)
+        ax_stim.set_ylim(
+            min(0.0, stim_amp_nA) - 0.1 * abs(stim_amp_nA) - 1e-3,
+            max(0.0, stim_amp_nA) + 0.2 * abs(stim_amp_nA) + 1e-3,
+        )
+    ax_stim.set_ylabel("I_clamp\n(nA)", fontsize=9)
+    ax_stim.tick_params(labelbottom=False)
+    ax_stim.grid(alpha=0.3)
 
     # --- V_m ---
     ax_vm.plot(t_n, v_n, lw=1.5,
@@ -114,12 +151,6 @@ def _plot_overlay(
     ax_vm.plot(t_f, v_f, lw=1.5,
                label=f"fem_neuron (KNP-EMI 3D FEM, {_fmt_wall(w_f)})",
                color="C3", linestyle="--")
-    if meta.get("stim_t_ms") is not None:
-        for ax in (ax_vm, ax_near, ax_far):
-            ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":",
-                       lw=0.5, alpha=0.6)
-        ax_vm.plot([], [], color="k", ls=":", lw=0.5, alpha=0.6,
-                   label=f"IClamp on (t={float(meta['stim_t_ms']):g} ms)")
     ax_vm.set_xlabel("t (ms)")
     ax_vm.set_ylabel(f"V_m at {meta['site']} (mV)")
     ax_vm.set_title(meta["title"])
@@ -133,6 +164,15 @@ def _plot_overlay(
                 radii[far_idx], probes_um[far_idx])
     ax_near.set_xlabel("t (ms)")
     ax_far.set_xlabel("t (ms)")
+    # Shared y-axis on the V_e(t) panels so the near-vs-far amplitude
+    # difference is read off the geometry, not the scale.
+    y_min = float(min(v_e_n[:, [near_idx, far_idx]].min(),
+                      v_e_f[:, [near_idx, far_idx]].min()))
+    y_max = float(max(v_e_n[:, [near_idx, far_idx]].max(),
+                      v_e_f[:, [near_idx, far_idx]].max()))
+    margin = 0.05 * (y_max - y_min) if y_max > y_min else 1.0
+    ax_near.set_ylim(y_min - margin, y_max + margin)
+    ax_far.set_ylim(y_min - margin, y_max + margin)
 
     # --- V_e(r) at end of run ---
     r_sorted = radii[order]
