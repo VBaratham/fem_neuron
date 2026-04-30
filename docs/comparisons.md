@@ -36,6 +36,16 @@ the two traces is the headline regression metric.
 
 ![passive_cylinder overlay](../comparisons/passive_cylinder/overlay.png)
 
+> **Why fem_neuron's V_m steady-state is ~5 mV above NEURON's:** the
+> two backends represent the IClamp differently. NEURON binds it to
+> the segment containing `x=0.5` (with `nseg=21`, that's a 47.6 µm
+> slab of cable getting the current spread uniformly). fem_neuron's
+> bulk_source delivers the same total current into a much smaller
+> 3D region (~10 µm sphere around the inj point). Same total
+> current, more spatially concentrated → higher V_m at the inj
+> point. Both backends are internally consistent, just different
+> spatial discretizations of "current at a node."
+
 ## hh_single
 
 Single soma compartment, classic Hodgkin-Huxley mechanism, 0.4 nA step.

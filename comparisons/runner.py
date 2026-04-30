@@ -106,26 +106,30 @@ def _plot_overlay(
         near_idx = int(order[0])
         far_idx = int(order[-1])
     # Pick a snapshot time for V_e(r) that captures the most informative
-    # state: the time when |V_e_NEURON| + |V_e_FEM| at the near probe is
-    # maximum within a window starting 1 ms after stim onset (skips the
-    # one-timestep capacitive ringing right at IClamp turn-on, which
-    # would dominate the argmax otherwise). For AP scenarios the AP
-    # wavefront is well past 1 ms post-stim. For steady scenarios the
-    # plateau is established by then.
-    # Same t for both backends — else NEURON's dipole trough and FEM's
-    # dipole peak land in opposite signs and the panel is incomparable.
+    # state: the time when V_e_NEURON + V_e_FEM at the near probe is
+    # maximum-positive within a window starting 1 ms after stim onset.
+    # For AP scenarios this picks the Na-sink (rising-edge) phase of
+    # the dipole, where V_e is positive at the near probe and decays
+    # monotonically with r — the intuitive radial-decay shape. The
+    # K-source phase has equal-magnitude opposite-sign V_e but plotting
+    # negative-decreasing-with-r is harder to read.
+    # Same t for both backends so they're comparable on the same panel.
     t_common = t_n if len(t_n) <= len(t_f) else t_f
     v_e_n_near = np.interp(t_common, t_n, v_e_n[:, near_idx])
     v_e_f_near = np.interp(t_common, t_f, v_e_f[:, near_idx])
+    # Skip the very first dt after stim turn-on (one-timestep capacitive
+    # ringing on passive_cylinder dominates an unfiltered argmax). 0.1 ms
+    # is enough to clear that without losing the AP wavefront on
+    # hh_cable (peak at t≈stim_t_ms + 0.8 ms).
     t_min_ms = (
-        float(meta["stim_t_ms"]) + 1.0
+        float(meta["stim_t_ms"]) + 0.1
         if meta.get("stim_t_ms") is not None
-        else 1.0
+        else 0.1
     )
     mask = t_common >= t_min_ms
     if mask.any():
         sub = np.where(mask)[0]
-        scores = np.abs(v_e_n_near[sub]) + np.abs(v_e_f_near[sub])
+        scores = v_e_n_near[sub] + v_e_f_near[sub]
         t_snap_ms = float(t_common[sub[int(np.argmax(scores))]])
     else:
         t_snap_ms = float(t_common[-1])

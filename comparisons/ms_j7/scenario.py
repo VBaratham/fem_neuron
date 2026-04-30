@@ -109,7 +109,15 @@ def run(h) -> dict:
     # NB: ``demofig1.hoc`` sets celsius=37 (paper's body-temperature
     # value). DO NOT override here — the HH-style channel kinetics at
     # 6.3°C are too slow for j7 to fire within the demo window.
-    h.finitialize()
+    #
+    # Pass ``h.v_init`` explicitly: NEURON's plain ``h.finitialize()``
+    # leaves V_m at the section-default -65 mV regardless of the
+    # ``v_init = -70`` set by the HOC (that variable's only used by
+    # ``stdinit()`` from the GUI panel). fem_neuron, by contrast,
+    # parses v_init=-70 from the HOC and uses it as phi_m_init. So
+    # without this we'd have a 5 mV starting-state mismatch that
+    # propagates as a 4 mV V_m offset throughout the run.
+    h.finitialize(h.v_init)
     h.continuerun(h.tstop)
 
     return {
