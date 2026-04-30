@@ -97,11 +97,16 @@ def _plot_overlay(
     far_idx = int(order[-1])
     t_end_idx = -1
 
-    fig, axes = plt.subplots(
-        4, 1, figsize=(9, 12),
-        gridspec_kw={"height_ratios": [3, 2, 2, 2]},
+    # Layout: V_m on top (full width), V_e(t) near + far side-by-side in
+    # the middle row, V_e(r) on the bottom (full width).
+    fig = plt.figure(figsize=(11, 11))
+    gs = fig.add_gridspec(
+        3, 2, height_ratios=[3, 2, 2], hspace=0.35, wspace=0.25,
     )
-    ax_vm, ax_near, ax_far, ax_radial = axes
+    ax_vm = fig.add_subplot(gs[0, :])
+    ax_near = fig.add_subplot(gs[1, 0])
+    ax_far = fig.add_subplot(gs[1, 1])
+    ax_radial = fig.add_subplot(gs[2, :])
 
     # --- V_m ---
     ax_vm.plot(t_n, v_n, lw=1.5,
@@ -110,24 +115,23 @@ def _plot_overlay(
                label=f"fem_neuron (KNP-EMI 3D FEM, {_fmt_wall(w_f)})",
                color="C3", linestyle="--")
     if meta.get("stim_t_ms") is not None:
-        for ax in axes[:3]:
+        for ax in (ax_vm, ax_near, ax_far):
             ax.axvline(float(meta["stim_t_ms"]), color="k", ls=":",
                        lw=0.5, alpha=0.6)
-        # Add a proxy artist for the IClamp marker so it shows up in the
-        # V_m legend without affecting the existing line entries.
         ax_vm.plot([], [], color="k", ls=":", lw=0.5, alpha=0.6,
                    label=f"IClamp on (t={float(meta['stim_t_ms']):g} ms)")
+    ax_vm.set_xlabel("t (ms)")
     ax_vm.set_ylabel(f"V_m at {meta['site']} (mV)")
     ax_vm.set_title(meta["title"])
     ax_vm.legend(loc="best", fontsize=9)
     ax_vm.grid(alpha=0.3)
 
-    # --- V_e(t) at near probe ---
+    # --- V_e(t) at near and far probes ---
     _plot_v_e_t(ax_near, t_n, v_e_n[:, near_idx], t_f, v_e_f[:, near_idx],
                 radii[near_idx], probes_um[near_idx])
-    # --- V_e(t) at far probe ---
     _plot_v_e_t(ax_far, t_n, v_e_n[:, far_idx], t_f, v_e_f[:, far_idx],
                 radii[far_idx], probes_um[far_idx])
+    ax_near.set_xlabel("t (ms)")
     ax_far.set_xlabel("t (ms)")
 
     # --- V_e(r) at end of run ---
@@ -139,15 +143,13 @@ def _plot_overlay(
     ax_radial.plot(r_sorted, v_e_f_end, marker="s", lw=1.5, color="C3",
                    linestyle="--", label="fem_neuron")
     ax_radial.set_xscale("log")
-    # Use linear y so sign changes are visible (V_e can go negative).
     ax_radial.set_xlabel("radial distance from cell axis (µm)")
-    ax_radial.set_ylabel(f"V_e at t=tstop (µV)")
+    ax_radial.set_ylabel("V_e at t=tstop (µV)")
     ax_radial.legend(loc="best", fontsize=9)
     ax_radial.grid(alpha=0.3, which="both")
 
-    plt.tight_layout()
     out = scenario_dir / "overlay.png"
-    plt.savefig(out, dpi=140)
+    plt.savefig(out, dpi=140, bbox_inches="tight")
     plt.close(fig)
     print(f"saved {out}")
 
