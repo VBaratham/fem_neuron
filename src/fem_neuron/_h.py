@@ -632,6 +632,20 @@ class _HFacade:
 
     # --- simulation control ---
 
+    @property
+    def v_init(self) -> float:
+        """NEURON's HOC global ``v_init`` — initial membrane potential
+        used by ``finitialize()`` when called with no argument. Mirrors
+        the value parsed out of the loaded HOC (or the −65 mV NEURON
+        default if nothing set it). Writeable so that
+        ``h.v_init = -70`` works the same as NEURON.
+        """
+        return self._v_init if self._v_init is not None else -65.0
+
+    @v_init.setter
+    def v_init(self, value: float) -> None:
+        self._v_init = float(value)
+
     def finitialize(self, v_init: float | None = None):
         """Set the initial membrane potential. Doesn't actually run
         anything; the FEM problem is built lazily when `continuerun` is
