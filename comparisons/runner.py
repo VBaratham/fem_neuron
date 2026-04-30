@@ -95,7 +95,22 @@ def _plot_overlay(
     order = np.argsort(radii)
     near_idx = int(order[0])
     far_idx = int(order[-1])
-    t_end_idx = -1
+    # Pick a snapshot time for V_e(r) that captures the most informative
+    # state: the time when |V_e_NEURON| + |V_e_FEM| at the near probe
+    # is maximum — handles both AP scenarios (peaks during the AP
+    # wavefront) and steady scenarios (peaks at end-of-IClamp-rise).
+    # We sample both backends at the SAME t (else NEURON's dipole
+    # trough and FEM's dipole peak land in opposite signs and the
+    # radial-decay panel becomes incomparable). NEURON and FEM are
+    # interpolated onto a common time grid for the index lookup.
+    t_common = t_n if len(t_n) <= len(t_f) else t_f
+    v_e_n_near = np.interp(t_common, t_n, v_e_n[:, near_idx])
+    v_e_f_near = np.interp(t_common, t_f, v_e_f[:, near_idx])
+    t_snap_ms = float(t_common[
+        int(np.argmax(np.abs(v_e_n_near) + np.abs(v_e_f_near)))
+    ])
+    t_snap_idx_n = int(np.argmin(np.abs(t_n - t_snap_ms)))
+    t_snap_idx_f = int(np.argmin(np.abs(t_f - t_snap_ms)))
 
     # Layout: thin stimulus panel on top, V_m below (full width), then
     # V_e(t) near + far side-by-side, then V_e(r) full-width on the
@@ -174,17 +189,17 @@ def _plot_overlay(
     ax_near.set_ylim(y_min - margin, y_max + margin)
     ax_far.set_ylim(y_min - margin, y_max + margin)
 
-    # --- V_e(r) at end of run ---
+    # --- V_e(r) snapshot at peak-dipole time (same t for both) ---
     r_sorted = radii[order]
-    v_e_n_end = v_e_n[t_end_idx, order]
-    v_e_f_end = v_e_f[t_end_idx, order]
-    ax_radial.plot(r_sorted, v_e_n_end, marker="o", lw=1.5, color="C0",
+    v_e_n_snap = v_e_n[t_snap_idx_n, order]
+    v_e_f_snap = v_e_f[t_snap_idx_f, order]
+    ax_radial.plot(r_sorted, v_e_n_snap, marker="o", lw=1.5, color="C0",
                    label="NEURON (LSA)")
-    ax_radial.plot(r_sorted, v_e_f_end, marker="s", lw=1.5, color="C3",
+    ax_radial.plot(r_sorted, v_e_f_snap, marker="s", lw=1.5, color="C3",
                    linestyle="--", label="fem_neuron")
     ax_radial.set_xscale("log")
     ax_radial.set_xlabel("radial distance from cell axis (µm)")
-    ax_radial.set_ylabel("V_e at t=tstop (µV)")
+    ax_radial.set_ylabel(f"V_e at t = {t_snap_ms:g} ms (µV)")
     ax_radial.legend(loc="best", fontsize=9)
     ax_radial.grid(alpha=0.3, which="both")
 
