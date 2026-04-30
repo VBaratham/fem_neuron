@@ -14,14 +14,14 @@ from __future__ import annotations
 import numpy as np
 from fem_neuron.recording import record_v_e
 
-# 12 log-spaced radial probes from r=4 µm (just outside membrane,
-# d=1 µm) to r=120 µm. With ``ecs_pad_um=300`` the wall sits at
-# r=301 µm, so r/r_wall ≤ 0.40 — slightly past the M1-validated 0.2
-# clean zone for the outer probe but acceptable here because we care
-# about the transient AP signature, not the steady-state amplitude.
+# 14 log-spaced radial probes from r=4 µm (just outside membrane,
+# d=1 µm) to r=300 µm. We extend well past r≈90 µm where the FEM/LSA
+# ratio crossed 1 in the smaller-box run, to confirm LSA's near-field
+# overshoot vs LSA-FEM agreement in the far field. ``ecs_pad_um=1500``
+# keeps r/r_wall ≤ 0.20 across all probes.
 import numpy as _np
 PROBES_UM = tuple(
-    (float(r), 0.0, 250.0) for r in _np.geomspace(4.0, 120.0, 12)
+    (float(r), 0.0, 250.0) for r in _np.geomspace(4.0, 300.0, 14)
 )
 del _np
 
@@ -31,12 +31,21 @@ META = {
     "stim_t_ms": 5.0,
     "stim_amp_nA": 1.0,
     "stim_dur_ms": 1.0,
+    # Pin the V_e(t) panels to the canonical near (just outside membrane)
+    # and mid (one dipole-extent) radii, so extending probes out to
+    # r=300 µm to confirm LSA convergence doesn't change which two
+    # traces show up in the time-series panels.
+    "v_e_t_radii_um": (4.0, 120.0),
     "fem_config": {
         "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
         "mesh": {
-            "ecs_pad_um": 300.0,
-            "h_outer_um": 20.0,
-            "grade_distance_um": 120.0,
+            # 1500 µm pad → r_wall = 1501 µm; outer probe at r=300 µm
+            # lands at r/r_wall = 0.20, inside the M1-validated clean
+            # zone. Coarsen bulk ECS aggressively so the bigger box
+            # doesn't blow up the mesh size.
+            "ecs_pad_um": 1500.0,
+            "h_outer_um": 30.0,
+            "grade_distance_um": 320.0,
             "primitive_shape": "polygonal_prism",
         },
     },

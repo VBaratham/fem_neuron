@@ -778,7 +778,14 @@ class _RecordingSolverKNPEMI:
         # something physical"). Stdout is flushed so it shows up promptly
         # even when piped through `tail`.
         import time, sys
-        progress_stride = max(1, n_steps // 10)
+        # ~40 progress prints per run; tracks both short (800-step) and
+        # long (4000+-step) sweeps without spam.
+        progress_stride = max(1, n_steps // 40)
+        # Anchor ETA calculations to wall time after step 1 finishes,
+        # since step 1 includes MUMPS factor + setup which would
+        # otherwise drag the per-step rate way down for the first few
+        # progress prints.
+        post_step1_t0: float | None = None
         wall_t0 = time.time()
         print(f"[FEM] solve loop: {n_steps} timesteps × dt={float(dt.value)*1e3:.3g} ms "
               f"= {n_steps * float(dt.value)*1e3:.3g} ms total simulated", flush=True)
@@ -883,10 +890,20 @@ class _RecordingSolverKNPEMI:
             self._phase_times["record"] += t_step_end - t_record_0
             self._phase_times["ksp_iters_total"] += n_iters
             self._phase_times["n_steps"] += 1
+            if i == 1:
+                post_step1_t0 = time.time()
 
             if i == 1 or i % progress_stride == 0 or i == n_steps:
                 wall_dt = time.time() - wall_t0
-                rate = i / wall_dt if wall_dt > 0 else 0.0
+                # Step 1 includes the MUMPS factor / setup overhead which
+                # massively skews per-step rate. Once we have at least
+                # one post-factor step, anchor the rate calculation to
+                # *after* step 1 so ETA reflects steady-state pace.
+                if i > 1 and post_step1_t0 is not None:
+                    wall_post1 = time.time() - post_step1_t0
+                    rate = (i - 1) / wall_post1 if wall_post1 > 0 else 0.0
+                else:
+                    rate = i / wall_dt if wall_dt > 0 else 0.0
                 eta = (n_steps - i) / rate if rate > 0 else float("inf")
                 if self.recorder.v_m_xt_V.shape[0] > 0:
                     v_m_str = (

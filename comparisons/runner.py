@@ -93,8 +93,18 @@ def _plot_overlay(
 ):
     radii = _radial_distance_um(probes_um)
     order = np.argsort(radii)
-    near_idx = int(order[0])
-    far_idx = int(order[-1])
+    # By default the V_e(t) panels show the nearest and farthest probes.
+    # Scenarios can override via META["v_e_t_radii_um"] = (r_near, r_far)
+    # to pin the panels to specific radii — useful when extending the
+    # probe set out into the LSA-converged far field while keeping the
+    # canonical near and mid probes on display.
+    v_e_t_radii = meta.get("v_e_t_radii_um")
+    if v_e_t_radii is not None:
+        near_idx = int(np.argmin(np.abs(radii - float(v_e_t_radii[0]))))
+        far_idx = int(np.argmin(np.abs(radii - float(v_e_t_radii[1]))))
+    else:
+        near_idx = int(order[0])
+        far_idx = int(order[-1])
     # Pick a snapshot time for V_e(r) that captures the most informative
     # state: the time when |V_e_NEURON| + |V_e_FEM| at the near probe is
     # maximum within a window starting 1 ms after stim onset (skips the
