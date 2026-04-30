@@ -96,19 +96,29 @@ def _plot_overlay(
     near_idx = int(order[0])
     far_idx = int(order[-1])
     # Pick a snapshot time for V_e(r) that captures the most informative
-    # state: the time when |V_e_NEURON| + |V_e_FEM| at the near probe
-    # is maximum — handles both AP scenarios (peaks during the AP
-    # wavefront) and steady scenarios (peaks at end-of-IClamp-rise).
-    # We sample both backends at the SAME t (else NEURON's dipole
-    # trough and FEM's dipole peak land in opposite signs and the
-    # radial-decay panel becomes incomparable). NEURON and FEM are
-    # interpolated onto a common time grid for the index lookup.
+    # state: the time when |V_e_NEURON| + |V_e_FEM| at the near probe is
+    # maximum within a window starting 1 ms after stim onset (skips the
+    # one-timestep capacitive ringing right at IClamp turn-on, which
+    # would dominate the argmax otherwise). For AP scenarios the AP
+    # wavefront is well past 1 ms post-stim. For steady scenarios the
+    # plateau is established by then.
+    # Same t for both backends — else NEURON's dipole trough and FEM's
+    # dipole peak land in opposite signs and the panel is incomparable.
     t_common = t_n if len(t_n) <= len(t_f) else t_f
     v_e_n_near = np.interp(t_common, t_n, v_e_n[:, near_idx])
     v_e_f_near = np.interp(t_common, t_f, v_e_f[:, near_idx])
-    t_snap_ms = float(t_common[
-        int(np.argmax(np.abs(v_e_n_near) + np.abs(v_e_f_near)))
-    ])
+    t_min_ms = (
+        float(meta["stim_t_ms"]) + 1.0
+        if meta.get("stim_t_ms") is not None
+        else 1.0
+    )
+    mask = t_common >= t_min_ms
+    if mask.any():
+        sub = np.where(mask)[0]
+        scores = np.abs(v_e_n_near[sub]) + np.abs(v_e_f_near[sub])
+        t_snap_ms = float(t_common[sub[int(np.argmax(scores))]])
+    else:
+        t_snap_ms = float(t_common[-1])
     t_snap_idx_n = int(np.argmin(np.abs(t_n - t_snap_ms)))
     t_snap_idx_f = int(np.argmin(np.abs(t_f - t_snap_ms)))
 
