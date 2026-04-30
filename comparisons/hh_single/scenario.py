@@ -37,10 +37,16 @@ META = {
         # slowly relative to dt; reassembling every 10 steps amortizes the
         # factor cost.
         "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        # 500 µm ECS pad → r_wall = 525 µm. With probes capped at
-        # r=100 µm we stay inside the M1-validated clean zone
-        # (r/r_wall ≤ 0.2 → Dirichlet wall-pulldown ≤ 5 %).
-        "mesh": {"ecs_pad_um": 500.0},
+        # 500 µm ECS pad → r_wall = 525 µm. Probes at r=28-100 µm sit
+        # at r/r_wall ≤ 0.19 (clean). Cells: 1.5 µm at membrane → 20 µm
+        # at d=100 (= outer probe distance from membrane), 20 µm
+        # everywhere beyond. Probe spacing at outer end is ~13 µm.
+        "mesh": {
+            "ecs_pad_um": 500.0,
+            "h_outer_um": 20.0,
+            "grade_distance_um": 100.0,
+            "primitive_shape": "polygonal_prism",
+        },
     },
 }
 

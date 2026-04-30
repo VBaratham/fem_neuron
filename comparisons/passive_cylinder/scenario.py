@@ -28,15 +28,25 @@ META = {
     "site": "soma(0.5)",
     "stim_t_ms": 5.0,
     "fem_config": {
-        # MUMPS factor cost is still small even at this larger box.
+        # MUMPS factor cost stays small if we coarsen the bulk-ECS
+        # mesh aggressively (most of the box is just void).
         # reuse_lhs_matrix=True is safe because the LHS for a purely
         # linear passive problem never changes step-to-step.
         "solver": {"direct_solver": True, "reuse_lhs_matrix": True},
-        # 1000 µm ECS pad → r_wall = 1005 µm; outermost probe at
-        # r=180 µm lands at r/r_wall = 0.18, inside M1-validated clean
-        # zone. M1 used 200 µm pad and accepted Dirichlet contamination
-        # at outer probes; we'd rather not.
-        "mesh": {"ecs_pad_um": 1000.0},
+        # 1000 µm ECS pad → r_wall = 1005 µm; outer probe at r=180 µm
+        # is at r/r_wall = 0.18, inside the M1-validated clean zone.
+        # Cells: 1.5 µm at membrane → 30 µm at d=200 µm (one µm past
+        # outer probe), 30 µm everywhere beyond. Adjacent probe
+        # spacing at the outer end is ~28 µm so cell ≈ probe spacing.
+        # ``polygonal_prism`` primitive avoids gmsh's HXT failure on
+        # cylinder_cone with this pad+grade combo (same workaround
+        # used on M&S j7).
+        "mesh": {
+            "ecs_pad_um": 1000.0,
+            "h_outer_um": 30.0,
+            "grade_distance_um": 200.0,
+            "primitive_shape": "polygonal_prism",
+        },
     },
 }
 
