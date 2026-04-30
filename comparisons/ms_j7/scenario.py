@@ -42,13 +42,13 @@ META = {
     "stim_t_ms": 5.0,
     "stim_amp_nA": 0.07,
     "stim_dur_ms": 900.0,
-    # Pin V_e(t) to a near probe (just outside the soma) and a mid
-    # probe at ~r=100 µm (within the cell's xy extent, so still in the
-    # strong-signal region). Beyond r≈130 the dipole field falls
-    # below ~0.1 µV and gets squashed by the shared y-axis with the
-    # near probe. The runner picks the closest ``probes_um`` entries
-    # to these radii.
-    "v_e_t_radii_um": (30.0, 100.0),
+    # Pin V_e(t) to two probes that are both within the cell's xy
+    # extent and both have strong-but-readable amplitudes. Putting
+    # the inner probe at r=70 (peak ~1.4 µV) instead of r=30
+    # (peak ~10 µV) makes the shared y-axis with r=100 (peak ~0.5 µV)
+    # reasonable — 3× ratio rather than 20×. The runner picks the
+    # closest ``probes_um`` entries to these radii.
+    "v_e_t_radii_um": (70.0, 100.0),
     "fem_config": {
         # Established from prior j7 calibration (memory `m4_5_perf_plan`):
         # MUMPS direct + LHS reuse every 10 steps gives ~7× over per-step
