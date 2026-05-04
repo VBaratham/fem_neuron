@@ -740,3 +740,85 @@ non-contraction at the threshold.
   `picard_tier3_finer_dt.py` — intelligent-param test ladder
 - `scripts/peek_partial_trace.py` — inspect mid-run traces
 - `comparisons/ms_j7/trace_fem_picard*.npz` — saved tier traces
+
+## Single-cylinder M&S iseg test reveals high-density Na runaway (2026-05-03)
+
+After concluding (incorrectly) that the j7 plateau-without-AHP was
+multi-section morphology, ran M&S na+kv+pas on a single cylinder
+(`comparisons/ms_iseg_cylinder/`) to confirm the codegen channels
+work cleanly when the cable load is gone. First run gave a clean AP
+(V_peak=+39 mV, AHP=-68 mV) — close to NEURON's behavior on the
+same setup.
+
+Then noticed both vanilla and gNa×10-boosted configs produced
+**bit-for-bit identical FEM traces**. Root cause: the FEM-side
+shim's ``_Segment`` proxy silently no-op'd ``seg.gbar_<mech> = X``
+writes, so both configs fell back to the IonicModel's NMODL
+PARAMETER default (gbar=1000 pS/µm² for na.mod, NOT M&S's
+30000 pS/µm² iseg density).
+
+After fixing ``_Segment.__setattr__`` to plumb per-segment writes
+to ``sec._mech_params`` (commit ``5ce2aff``), reran the cylinder
+with M&S's actual iseg gbar=30000 pS/µm². Result: V_m climbs
+through threshold, then **runs away to V_m > +1000 mV** within
+0.5 ms of stim onset. NEURON gets +57 mV bound on the same setup.
+
+### Reframed picture
+
+The earlier "cylinder gets clean AHP" finding was at 30× under-density
+Na (gbar=1000 instead of M&S's 30000). At under-density:
+  - AP fires at +39 (overshoots Na reversal but bounded)
+  - K activates, AHP forms cleanly at -68
+  - Behaviour is qualitatively NEURON-like
+
+At full density (NEURON-equivalent gbar=30000):
+  - V escapes through threshold immediately on stim onset
+  - No K-balanced peak — V keeps climbing (Na current > all other currents)
+  - Per-step ΔV exceeds (E_Na - V) bound that NEURON's CN scheme
+    enforces; our implicit-Euler+cnexp+Picard scheme has no
+    equivalent bound and just integrates faster than the gates can
+    catch up
+  - V > +1000 mV within ~12 dt steps
+
+### Implication for the j7 plateau-without-AHP
+
+Re-reading the j7 results: every firing tier on j7 (Tier 5/5b/5c/5d
+plus BO #007) produced a brief AP attempt followed by a -10 to -17
+mV plateau. The cable load from 87 sections must be acting as an
+**axial-current drain** that prevents the local runaway: charge
+flows from the iseg's strong-Na region into the surrounding 86
+passive-or-low-Na sections, holding iseg's V at the
+quasi-equilibrium plateau where (Na drive in) ≈ (axial drain out).
+
+So the plateau ISN'T j7's morphology causing a problem — j7's
+morphology is *masking* the FEM scheme's instability by absorbing
+the runaway charge. The 50 mV gap between FEM plateau (-15) and
+NEURON AHP (-75) is then properly attributed to:
+  - Our scheme's inability to bound Na current at high density
+  - NEURON's CN+cnexp coupling tightly bounds it via the cable
+    equation's self-consistency
+
+### What this means for "M5 V_m matching NEURON"
+
+To make V_m match NEURON quantitatively, one of:
+  1. **Fix the scheme**: implement CN-half-step or fully-implicit
+     gate coupling so V is bounded per dt regardless of gbar density.
+     Multi-week cgx surgery.
+  2. **Use under-density gbar**: scale all densities down by ~30×
+     so the FEM scheme stays stable. Trace shape may match NEURON
+     but absolute densities don't (acceptable for V_e LFP work
+     where shape matters more than absolute current).
+  3. **Different mesh resolution**: tighter h_membrane at iseg
+     might give finite-element stabilization more headroom. Untested.
+
+### Files
+
+- ``comparisons/ms_iseg_cylinder/scenario.py`` — single-cylinder
+  M&S na+kv+pas test scenario
+- ``scripts/ms_iseg_cylinder_test.py`` — driver for vanilla vs
+  Tier-5-boosted comparison
+- Commit ``5ce2aff`` — _Segment.__setattr__ fix (plumb per-segment
+  density writes through to FEM)
+- Commit ``c27462d`` — extract recording.py from cylinder_compare
+  (shared infrastructure for per-step recording + Picard solver)
+
