@@ -312,7 +312,7 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     from CGx.KNPEMI.KNPEMIx_problem import ProblemKNPEMI
     from fem_neuron.config import config as _fem_config
 
-    from fem_neuron._validation.cylinder_compare import (
+    from fem_neuron._validation.recording import (
         _PhiMRecorder, _RecordingSolverKNPEMI, _locate_ecs_dofs_at_probes,
     )
 
