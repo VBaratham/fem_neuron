@@ -210,6 +210,60 @@ class _Segment:
             raise AttributeError("seg.ek requires hh inserted")
         self._section._hh["ek"] = float(v)
 
+    def __setattr__(self, name: str, value):
+        """Handle NEURON-style ``seg.<param>_<suffix> = value`` assignments
+        for inserted mechanisms. Routes to ``section._mech_params`` so
+        ``_continuerun_branched`` reads the right values when constructing
+        codegen IonicModel instances.
+
+        Three things must hold for routing to fire:
+          1. The attribute name matches ``<param>_<suffix>``.
+          2. ``<suffix>`` is one of the inserted mechanisms.
+          3. We're already past __init__ (otherwise self._section / self.x
+             writes would loop).
+
+        On NEURON's real h, ``seg.<param>_<suffix>`` sets a per-segment
+        RANGE value. Our shim stores at section level (per-segment
+        non-uniformity isn't yet supported); the cgx multi-mech dispatch
+        treats each section's mech as spatially uniform across its
+        gamma_tag, so a per-section scalar is the right granularity for
+        now. We accept the per-segment write and silently keep the last
+        value written.
+        """
+        # During __init__, _section/x aren't set yet — fall through to
+        # default attribute set so we can populate them.
+        if "_section" not in self.__dict__ or name.startswith("_") or name == "x":
+            object.__setattr__(self, name, value)
+            return
+        # Built-ins handled by their own properties (ena/ek/pas/hh).
+        if name in ("ena", "ek"):
+            object.__setattr__(self, name, value)
+            return
+        # Try to parse as <param>_<suffix>.
+        if "_" in name:
+            sec = self._section
+            for suffix in sec._mechanisms:
+                if name.endswith("_" + suffix):
+                    param = name[: -(len(suffix) + 1)]
+                    if suffix == "pas":
+                        # Built-in pas: route to section's _pas_g/_pas_e.
+                        if param == "g":
+                            sec._pas_g = float(value)
+                        elif param == "e":
+                            sec._pas_e = float(value)
+                        else:
+                            sec._mech_params.setdefault("pas", {})[param] = float(value)
+                        return
+                    if suffix == "hh":
+                        sec._hh[param] = float(value)
+                        return
+                    # Codegen-emitted mech: stash on _mech_params.
+                    sec._mech_params.setdefault(suffix, {})[param] = float(value)
+                    return
+        # Not a recognised mechanism param — fall through to default
+        # attribute set (lets debuggers/tests stash arbitrary attrs).
+        object.__setattr__(self, name, value)
+
 
 # =============================================================================
 # Section
