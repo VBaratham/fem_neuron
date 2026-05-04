@@ -16,7 +16,7 @@ applies the Holt-Koch line-source approximation
 fem_neuron path
 ---------------
 Calls ``h._register_v_e_probes(probes_um)``; the shim forwards those
-positions to ``BranchedScenario.probe_positions_um`` and the FEM solver
+positions to ``CellScenario.probe_positions_um`` and the FEM solver
 snaps each probe to the nearest ECS DOF (excluding membrane DOFs, whose
 ``phi_e`` is the *outer* side and not what we want here). After
 ``h.continuerun(...)`` finishes, ``.read()`` reads the snapped trace

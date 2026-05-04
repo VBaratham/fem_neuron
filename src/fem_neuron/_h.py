@@ -213,7 +213,7 @@ class _Segment:
     def __setattr__(self, name: str, value):
         """Handle NEURON-style ``seg.<param>_<suffix> = value`` assignments
         for inserted mechanisms. Routes to ``section._mech_params`` so
-        ``_continuerun_branched`` reads the right values when constructing
+        ``_continuerun_cell`` reads the right values when constructing
         codegen IonicModel instances.
 
         Three things must hold for routing to fire:
@@ -307,7 +307,7 @@ class _Section:
         # Per-section NMODL ASSIGNED-block ion values (ena, ek, eca, …)
         # captured from ``psection['ions']`` during HOC ingest. Keyed by
         # ion name → {ena|ek|eca|nai|nao|...: value}. Consumed by
-        # ``_continuerun_branched`` when populating the BranchedScenario
+        # ``_continuerun_cell`` when populating the CellScenario
         # ena_mV / ek_mV / eca_mV fields (uniform-across-sections only).
         self._ions: dict[str, dict[str, float]] = {}
         # Topology (set by Section.connect; root section has parent_section=None)
@@ -459,7 +459,7 @@ class _HFacade:
 
         # V_e probe positions registered before continuerun by callers
         # using ``fem_neuron.recording.record_v_e``. The branched-cell
-        # path forwards these to ``BranchedScenario.probe_positions_um``;
+        # path forwards these to ``CellScenario.probe_positions_um``;
         # after the run, ``_last_v_e_xt_V`` holds the (n_t, n_probes)
         # phi_e trace in volts (and ``_last_v_e_probes_actual_um`` holds
         # the snapped positions for diagnostic) so the recorder's
@@ -817,7 +817,7 @@ class _HFacade:
             # M4 stage 3: branched topology with sections that have pt3d
             # coordinates. Same-diameter and same-mechanism only for now.
             if all(len(s._pt3d) >= 2 for s in self._sections):
-                return self._continuerun_branched(t_stop)
+                return self._continuerun_cell(t_stop)
             raise NotImplementedError(
                 "Multi-section topology requires either a linear chain "
                 "(stage 2) or pt3d coordinates on every section (stage 3+). "
@@ -830,7 +830,7 @@ class _HFacade:
         # tests, but the shim no longer reaches it — IClamp delay/dur,
         # V_e probes, and per-section mechanisms now all come from one
         # place.
-        return self._continuerun_branched(t_stop)
+        return self._continuerun_cell(t_stop)
 
         sec = self._sections[0]
         if not sec._mechanisms:
@@ -1019,18 +1019,18 @@ class _HFacade:
                 vec._data = list(result.V_m_xt_V[idx, :] * 1e3)
         self.t = float(t_stop)
 
-    def _continuerun_branched(self, t_stop: float):
+    def _continuerun_cell(self, t_stop: float):
         """Run a branched cell with explicit pt3d coordinates per section.
 
-        Builds a `BranchedScenario` from the shim state and dispatches to
-        `_validation.branched_compare.run_fem_branched`. M4 stage 3
+        Builds a `CellScenario` from the shim state and dispatches to
+        `_validation.cell_compare.run_fem_cell`. M4 stage 3
         constraint: all sections must have the same diameter and the
         same single mechanism (pas or hh).
         """
         import numpy as np
         from fem_neuron.mesh.branched import SectionPath
-        from fem_neuron._validation.branched_compare import (
-            BranchedScenario, run_fem_branched,
+        from fem_neuron._validation.cell_compare import (
+            CellScenario, run_fem_cell,
         )
 
         # Branched cells: per-section `cm` flows through cgx as a
@@ -1205,7 +1205,7 @@ class _HFacade:
 
         # IClamp positions: build per-IClamp specs (multi-IClamp support).
         # Each clamp carries (section, x, amp, delay, dur); we map each to
-        # an iclamps entry consumed by branched_compare's IClamp loop.
+        # an iclamps entry consumed by cell_compare's IClamp loop.
         iclamps_specs = []
         for clmp in self._iclamps:
             sec = clmp._segment._section
@@ -1265,7 +1265,7 @@ class _HFacade:
             )
         else:
             refined_indices = ()
-        scen = BranchedScenario(
+        scen = CellScenario(
             sections=section_paths,
             Ra_ohm_cm=ref.Ra,
             Rm_ohm_cm2=Rm_ohm_cm2,
@@ -1330,7 +1330,7 @@ class _HFacade:
             _tmp = tempfile.mkdtemp(prefix="fem_neuron_branched_")
             comm = None
         try:
-            result = run_fem_branched(scen, work_dir=Path(_tmp))
+            result = run_fem_cell(scen, work_dir=Path(_tmp))
         finally:
             # Rank 0 cleans up; barrier ensures all ranks finish reading
             # before deletion.

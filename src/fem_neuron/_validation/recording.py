@@ -3,7 +3,7 @@ recorder, and Picard-capable solver loop.
 
 Originally co-located with `cylinder_compare.py`, where the M2-M3
 single-cylinder validation harness lived. Promoted to a top-level
-module after `branched_compare.py` started reaching back into
+module after `cell_compare.py` started reaching back into
 cylinder_compare for these classes — both files now import from here.
 
 Three building blocks:

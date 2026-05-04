@@ -124,7 +124,7 @@ class CylinderScenario:
     graded_h_outer_um: float | None = None
     graded_grade_distance_um: float | None = None
 
-    # Perf: see BranchedScenario for details. Reuse the LHS matrix
+    # Perf: see CellScenario for details. Reuse the LHS matrix
     # forever (passive only), or reassemble it every N steps.
     reuse_lhs_matrix: bool = False
     reassemble_lhs_every: int = 1
@@ -491,7 +491,7 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
         "c_e_xt": recorder.c_e_xt.copy(),
         "c_i_avg_kt": recorder.c_i_avg.copy(),  # shape (n_ions, n_t), mol/m³
         "ion_names": list(recorder.ion_names),
-        # Reproducibility — see BranchedScenario for rationale.
+        # Reproducibility — see CellScenario for rationale.
         "config_snapshot": _fem_config.snapshot(),
     }
     if scenario.probe_positions_um:
