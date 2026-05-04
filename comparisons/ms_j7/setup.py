@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 CELLS_DIR = HERE / "cells"
-URL = "https://modeldb.science/eavd/2488"  # ModelDB direct-download endpoint
+URL = "https://modeldb.science/download/2488"  # ModelDB direct-download endpoint
 ARCHIVE_INNER = "cells"  # subdir inside the zip we want
 
 

@@ -88,6 +88,17 @@ class MeshConfig(_OptionGroup):
     h_outer_um: float = 80.0
     grade_distance_um: float | None = None
     ecs_pad_um: float = 200.0
+    # Per-section refinement: sections with diam below this threshold get
+    # a finer h_membrane (``refined_h_membrane_um``) instead of the
+    # global ``h_membrane_um``. 0.0 = disabled (default; uniform h).
+    # Used to recover NEURON-cable-equivalent axial impedance on thin
+    # axon hillock / initial-segment sections (M&S j7 iseg has diam=0.79
+    # µm vs the global 1.5 µm; pas-only diagnostic shows the FEM cable
+    # gradient is 40% of NEURON's because the thin-tube ICS isn't
+    # geometrically resolved).
+    refined_section_diam_threshold_um: float = 0.0
+    refined_h_membrane_um: float = 0.3
+    refined_grade_distance_um: float = 5.0
 
     _CHOICES: ClassVar = {
         "primitive_shape": (
@@ -164,6 +175,20 @@ class MeshConfig(_OptionGroup):
             "ECS bounding-box padding beyond the cell's bounding box. "
             "Larger = better far-field V_e accuracy + more elements."
         ),
+        "refined_section_diam_threshold_um": (
+            "Diameter (µm) below which a section is auto-classified as "
+            "'thin' and gets the refined mesh size. 0.0 disables (uniform "
+            "h_membrane everywhere)."
+        ),
+        "refined_h_membrane_um": (
+            "Target tet edge length near the membrane of thin sections "
+            "selected by ``refined_section_diam_threshold_um``."
+        ),
+        "refined_grade_distance_um": (
+            "Distance (µm) over which the refined h grades back up to "
+            "``h_membrane_um``. After this distance the global threshold "
+            "field takes over."
+        ),
     }
 
 
@@ -223,6 +248,9 @@ class SolverConfig(_OptionGroup):
     ksp_nonzero_initial_guess: bool = True
     iclamp_method: str = "bulk_source"
     iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
+    picard_max_iters: int = 0  # 0 = off (legacy operator splitting)
+    picard_tol_mV: float = 0.1
+    partial_trace_every_steps: int = 0  # 0 = off; N>0 flushes every N steps
 
     _CHOICES: ClassVar = {
         "iclamp_method": ("bulk_source", "neumann"),
@@ -283,6 +311,33 @@ class SolverConfig(_OptionGroup):
             "injection is. Ignored for neumann (which integrates "
             "over the whole gamma_tag's facets)."
         ),
+        "picard_max_iters": (
+            "Picard fixed-point iterations per FEM dt step. The default "
+            "(0) uses cgx's legacy operator splitting where gates are "
+            "updated from V_n then the PDE solves for V_{n+1}, leaving "
+            "a 1-step lag that drives dt-frequency ringing on stiff HH "
+            "dynamics (see docs/results.md 2026-05-02). Setting >=1 "
+            "wraps each step in a loop that snapshots the gate state, "
+            "updates gates from the latest V_{n+1} estimate, "
+            "re-assembles, and re-solves until V_{n+1} stops changing "
+            "by more than ``picard_tol_mV``. Cost: ~1.5-3x per step "
+            "depending on convergence. Recommended values: 3-5 for "
+            "branched cells with HH-style firing."
+        ),
+        "picard_tol_mV": (
+            "Convergence threshold for Picard iteration: max |V_new - "
+            "V_old_iter| across all membrane DOFs, in mV. Lower = "
+            "more iterations. 0.1 mV is a tight default for HH APs "
+            "(amplitude ~120 mV, so 0.1/120 ≈ 0.1% relative)."
+        ),
+        "partial_trace_every_steps": (
+            "Flush a partial trace npz every N FEM steps. 0 = off "
+            "(traces only written at end of run). Useful for long "
+            "Picard runs where you want to peek at the V_m shape "
+            "mid-simulation. Output goes to the recorder's working "
+            "directory as ``trace_fem_partial.npz`` and is "
+            "overwritten on each flush."
+        ),
     }
 
 
@@ -290,15 +345,27 @@ class SolverConfig(_OptionGroup):
 class BioConfig(_OptionGroup):
     """Biophysics modeling-philosophy options. See ``docs/configuration.md`` §B."""
 
-    # No tunables here for now — ``soma.insert("hh")`` always routes to
-    # the M6-codegen translation of NEURON's bundled ``hh.mod`` with
-    # NEURON's USEION-default reversals (ena=50, ek=-77). The
-    # cgx-handwritten ``HodgkinHuxley`` class with its per-ion leak
-    # split is still selectable by passing ``mechanism="hh"`` directly
-    # to ``cylinder_compare``/``branched_compare``, but the shim's
-    # ``soma.insert("hh")`` API matches NEURON's hh.mod.
+    # Multiplier applied to ALL ion diffusion coefficients (D_Na, D_K,
+    # D_Cl) right after problem construction. cgx ships textbook free-
+    # water D values (D_K=1.96e-9 m²/s etc.), which give ICS σ_i ≈ 1
+    # S/m. Real cytoplasm has effective D ~0.4-0.6× free water due to
+    # macromolecular crowding and tortuosity (Kushmerick & Podolsky
+    # 1969; Mastro et al. 1984). NEURON's empirical Ra=150 Ω·cm
+    # corresponds to σ_i = 0.667 S/m → setting this to ~0.65 matches
+    # NEURON's effective axial impedance. Default 1.0 = leave cgx D's
+    # untouched.
+    axial_conductivity_scale: float = 1.0
+
     _CHOICES: ClassVar = {}
-    _HELP: ClassVar = {}
+    _HELP: ClassVar = {
+        "axial_conductivity_scale": (
+            "Multiplier on all ion diffusion coefficients (D_Na, D_K, "
+            "D_Cl). Reducing scales σ_i down; ~0.65 matches NEURON's "
+            "Ra=150 Ω·cm. Also slows ionic mass transport — for short "
+            "simulations (M&S 40 ms diagnostics) this is fine; for "
+            "long ion-homeostasis runs keep at 1.0."
+        ),
+    }
 
 
 @dataclass

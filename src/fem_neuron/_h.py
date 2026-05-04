@@ -250,6 +250,12 @@ class _Section:
         # keyed by NMODL SUFFIX. Populated by `_apply_builtin_mech_params`
         # during HOC ingest; consumed by `_build_multi_mech_class_list`.
         self._mech_params: dict[str, dict[str, float]] = {}
+        # Per-section NMODL ASSIGNED-block ion values (ena, ek, eca, …)
+        # captured from ``psection['ions']`` during HOC ingest. Keyed by
+        # ion name → {ena|ek|eca|nai|nao|...: value}. Consumed by
+        # ``_continuerun_branched`` when populating the BranchedScenario
+        # ena_mV / ek_mV / eca_mV fields (uniform-across-sections only).
+        self._ions: dict[str, dict[str, float]] = {}
         # Topology (set by Section.connect; root section has parent_section=None)
         self._parent_section: _Section | None = None
         self._parent_x: float = 1.0
@@ -484,8 +490,43 @@ class _HFacade:
         parsed = parse_hoc_subprocess(
             path,
             nrn_load_dlls=[str(p) for p in self._neuron_dlls],
+            mech_global_specs=self._mech_global_specs(),
         )
         self._populate_from_parsed_hoc(parsed)
+
+    def _mech_global_specs(self) -> dict[str, list[str]]:
+        """Build the ``{suffix: [param_names]}`` allow-list the HOC parser
+        uses to query NMODL GLOBAL overrides via ``h.<param>_<suffix>``.
+
+        Source: each registered codegen-emitted class's ``__init__``
+        kwargs minus a few that are shim-internal (``problem``,
+        ``tags``, ``time_steps_ODE``, ``celsius`` — celsius gets its
+        own propagation path). NEURON's response to symbols that don't
+        correspond to real GLOBALs is silently dropped by the
+        subprocess, so a generous allow-list is harmless.
+        """
+        import inspect
+        skip = {"self", "problem", "tags", "time_steps_ODE", "celsius"}
+        specs: dict[str, list[str]] = {}
+        for suffix in self._mech_registry.known_suffixes():
+            cls = self._mech_registry.get(suffix)
+            if cls is None or not hasattr(cls, "__init__"):
+                continue
+            try:
+                sig = inspect.signature(cls.__init__)
+            except (TypeError, ValueError):
+                continue
+            names = [
+                n for n, p in sig.parameters.items()
+                if p.kind in (
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.KEYWORD_ONLY,
+                )
+                and n not in skip
+            ]
+            if names:
+                specs[suffix] = names
+        return specs
 
     def _populate_from_parsed_hoc(self, parsed: dict) -> None:
         """Build _Section / _IClamp objects from a `parse_hoc_subprocess` dict."""
@@ -499,6 +540,12 @@ class _HFacade:
             self.tstop = float(g["tstop"])
         if g.get("celsius") is not None:
             self.celsius = float(g["celsius"])
+
+        # NMODL GLOBAL overrides captured by the HOC subprocess.
+        # Applied per-section as a low-priority backstop in
+        # `_apply_builtin_mech_params` — per-section RANGE overrides
+        # from `density_mechs` still win when both are set.
+        mech_globals = parsed.get("mech_globals", {})
 
         # Build sections in declaration order. Track name → section so we
         # can wire up `connect` afterwards.
@@ -514,7 +561,18 @@ class _HFacade:
                 sec._pt3d.append((float(x), float(y), float(z), float(d)))
             for mech_name, params in sd.get("mechanisms", {}).items():
                 sec.insert(mech_name)  # raises if not registered
-                _apply_builtin_mech_params(sec, mech_name, params)
+                # GLOBALs first (lower priority), then RANGE per-section
+                # overrides on top so they win when names collide.
+                merged = {**mech_globals.get(mech_name, {}), **params}
+                _apply_builtin_mech_params(sec, mech_name, merged)
+            # NMODL ASSIGNED-block ion values (ena/ek/eca + concentrations).
+            # Keep only scalar fields (uniform across segments) for now —
+            # per-segment heterogeneity isn't on the FEM-side path yet.
+            for ion_name, fields in sd.get("ions", {}).items():
+                sec._ions[ion_name] = {
+                    k: float(v) for k, v in fields.items()
+                    if isinstance(v, (int, float))
+                }
             by_name[sd["name"]] = sec
 
         # Wire up parent connections (after all sections exist).
@@ -743,7 +801,7 @@ class _HFacade:
         else:
             mechanism = "custom"
             custom_mech_classes = _build_multi_mech_class_list(
-                sec, self._mech_registry,
+                sec, self._mech_registry, celsius=self.celsius,
             )
 
         # IClamp aggregation
@@ -1014,7 +1072,9 @@ class _HFacade:
             # were too geometrically small to represent in the FEM.
             mechanism = "custom"
             per_section_mechanisms = tuple(
-                tuple(_build_multi_mech_class_list(s, self._mech_registry))
+                tuple(_build_multi_mech_class_list(
+                    s, self._mech_registry, celsius=self.celsius,
+                ))
                 for s in kept_sections
             )
 
@@ -1132,6 +1192,25 @@ class _HFacade:
         per_section_cm: tuple[float, ...] = ()
         if any(abs(s.cm - ref.cm) > 1e-9 for s in kept_sections):
             per_section_cm = tuple(float(s.cm) for s in kept_sections)
+        # Uniform-across-sections ion reversals (mV) from HOC's ASSIGNED
+        # ena/ek/eca. Per-section heterogeneity isn't supported by the
+        # current scalar plumbing — fall back to None when sections
+        # disagree, which leaves cgx's Nernst-from-defaults behavior
+        # intact.
+        ena_mV = _uniform_ion_field(kept_sections, "na", "ena")
+        ek_mV = _uniform_ion_field(kept_sections, "k", "ek")
+        eca_mV = _uniform_ion_field(kept_sections, "ca", "eca")
+        # Auto-pick thin sections for mesh refinement. Default threshold
+        # is 0 (off); when set in config, sections with diam below the
+        # threshold get the refined h_membrane.
+        refined_thresh = float(_fem_config.mesh.refined_section_diam_threshold_um)
+        if refined_thresh > 0:
+            refined_indices = tuple(
+                i for i, s in enumerate(kept_sections)
+                if float(s.diam) < refined_thresh
+            )
+        else:
+            refined_indices = ()
         scen = BranchedScenario(
             sections=section_paths,
             Ra_ohm_cm=ref.Ra,
@@ -1172,6 +1251,12 @@ class _HFacade:
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
             probe_positions_um=tuple(self._v_e_probes_um),
+            ena_mV=ena_mV,
+            ek_mV=ek_mV,
+            eca_mV=eca_mV,
+            refined_section_indices=refined_indices,
+            refined_h_membrane_um=float(_fem_config.mesh.refined_h_membrane_um),
+            refined_grade_distance_um=float(_fem_config.mesh.refined_grade_distance_um),
         )
         # MPI-safe tempdir: rank 0 creates, broadcasts path. All ranks
         # then operate on the same shared filesystem path so the
@@ -1225,6 +1310,24 @@ class _HFacade:
             self._last_v_e_probes_actual_um = _np.asarray(
                 result.extra.get("probe_positions_um_actual"),
             )
+        # Stash per-step diagnostic state at sample_dofs for callers that
+        # want to inspect codegen-mech gates and ASSIGNED currents.
+        # Keyed by attribute name (``_na_m``, ``_ina``, ...). Available
+        # via ``h._last_mech_state_xt`` after continuerun. Also stash
+        # ICS/ECS concentrations at sample_dofs (mol/m³).
+        self._last_mech_state_xt = dict(result.extra.get("mech_state_xt", {}))
+        self._last_c_i_xt = result.extra.get("c_i_xt_mol_per_m3")
+        self._last_c_e_xt = result.extra.get("c_e_xt_mol_per_m3")
+        self._last_ion_names = result.extra.get("ion_names")
+        # phi_i / phi_e at sample dofs per step (V). Lets analysis
+        # decompose V_m = phi_i - phi_e to see if one of the two is
+        # uniform while the other has structure.
+        self._last_phi_i_xt = result.extra.get("phi_i_xt_V")
+        self._last_phi_e_xt = result.extra.get("phi_e_xt_V")
+        # End-of-run full-membrane V_m snapshot at every membrane DOF.
+        self._last_membrane_v_m = result.extra.get("membrane_v_m_snapshot_V")
+        self._last_membrane_xyz_um = result.extra.get("membrane_dof_xyz_um")
+        self._last_membrane_tag = result.extra.get("membrane_dof_tag")
         self.t = float(t_stop)
 
     # --- everything else ---
@@ -1368,7 +1471,29 @@ def _scalar(v) -> float:
     return float(v)
 
 
-def _build_multi_mech_class_list(sec: "_Section", registry) -> list[tuple[type, dict]]:
+def _uniform_ion_field(sections, ion_name: str, field: str) -> float | None:
+    """Return ``sections[i]._ions[ion_name][field]`` if every section that
+    declares the ion agrees on the value. Returns None if absent everywhere
+    or if sections disagree (heterogeneous reversals aren't on the
+    scalar-plumbing path; cgx's Nernst fallback applies in that case).
+    """
+    seen = set()
+    for sec in sections:
+        ion = getattr(sec, "_ions", {}).get(ion_name)
+        if not ion or field not in ion:
+            continue
+        try:
+            seen.add(round(float(ion[field]), 6))
+        except (TypeError, ValueError):
+            continue
+    if len(seen) == 1:
+        return next(iter(seen))
+    return None
+
+
+def _build_multi_mech_class_list(
+    sec: "_Section", registry, *, celsius: float | None = None,
+) -> list[tuple[type, dict]]:
     """Build the (IonicModel-class, kwargs) list for cgx multi-mech dispatch.
 
     Built-ins (`pas`, `hh`) route to their hand-written cgx classes
@@ -1376,6 +1501,14 @@ def _build_multi_mech_class_list(sec: "_Section", registry) -> list[tuple[type, 
     everything else is a codegen-emitted class from the registry, run
     with its `.mod`-file defaults (per-section param plumbing for
     custom mechs is the next M6.5 slice).
+
+    ``celsius`` is the simulation's operating temperature (typically
+    ``h.celsius``). Codegen-emitted channels accept it as a constructor
+    kwarg; without this propagation they default to the NMODL/HH
+    boilerplate value of 6.3 °C and silently run with the wrong
+    Q10/tadj — at body temperature (37 °C) that's a ~15× kinetics
+    error and ~3× conductance error in Na/K-style channels, enough to
+    suppress AP firing entirely.
     """
     out: list[tuple[type, dict]] = []
     for mech_name in sorted(sec._mechanisms):
@@ -1399,13 +1532,16 @@ def _build_multi_mech_class_list(sec: "_Section", registry) -> list[tuple[type, 
                     f"sec.insert({mech_name!r}) succeeded but the registry "
                     f"no longer has the class — this should not happen."
                 )
-            # Per-section overrides from the HOC, filtered to the
-            # constructor's actual kwargs so NMODL ASSIGNED/STATE
-            # entries (`m`, `minf`, `mtau`, …) don't get passed and
-            # blow up with TypeError.
-            override = sec._mech_params.get(mech_name, {})
-            kwargs = _filter_to_init_kwargs(cls, override)
-            kwargs.setdefault("time_steps_ODE", 25)
+            # Per-section overrides from the HOC win over the global
+            # default; ``h.celsius`` wins over the codegen template's
+            # built-in 6.3°C. Filter at the end so NMODL ASSIGNED/STATE
+            # entries (`m`, `minf`, `mtau`, …) get dropped before they
+            # reach __init__.
+            candidates = dict(sec._mech_params.get(mech_name, {}))
+            if celsius is not None:
+                candidates.setdefault("celsius", float(celsius))
+            candidates.setdefault("time_steps_ODE", 25)
+            kwargs = _filter_to_init_kwargs(cls, candidates)
             out.append((cls, kwargs))
     return out
 

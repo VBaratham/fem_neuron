@@ -643,13 +643,18 @@ class _PhiMRecorder:
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int,
                  probe_dofs: np.ndarray | None = None,
                  slice_extractor=None,
-                 owns_mask: np.ndarray | None = None):
+                 owns_mask: np.ndarray | None = None,
+                 partial_trace_path: Path | None = None):
         self.problem = problem
         self.sample_dofs = sample_dofs
         self.probe_dofs = probe_dofs if probe_dofs is not None else np.zeros(0, dtype=np.int32)
         self.slice_extractor = slice_extractor
         self.slice_snapshots: list = [] if slice_extractor is not None else []
         self.n_steps = n_steps
+        # Optional periodic-trace path. When set + solver.partial_trace_every_steps > 0
+        # the solver calls flush_partial() every N steps so callers can
+        # peek at V_m shape mid-run.
+        self.partial_trace_path = partial_trace_path
         n_x = len(sample_dofs)
         n_p = len(self.probe_dofs)
         # MPI: owns_mask[i] is True iff this rank owns sample_dofs[i].
@@ -673,6 +678,13 @@ class _PhiMRecorder:
         self.c_e_xt = np.zeros((self.n_ions, n_x, n_steps + 1), dtype=np.float64)
         # Volume-averaged ICS concentrations (computed via UFL integral) per timestep
         self.c_i_avg = np.zeros((self.n_ions, n_steps + 1), dtype=np.float64)
+        # Per-codegen-mech channel state at sample_dofs. Discovered lazily
+        # at first _record (after init_ionic_models has populated p._<*>).
+        # Each is (n_x, n_steps+1) float64. Names follow ``p`` attribute
+        # patterns: ``_<suffix>_<state>`` for gates (e.g. _na_m, _kv_n)
+        # and ``_<species>`` for stored ASSIGNED currents (e.g. _ina, _ica).
+        self._mech_state_keys: list[str] = []
+        self._mech_state_xt: dict[str, np.ndarray] = {}
         self._cache_avg_forms()
         self._step_idx = 0
         self._record(t_s=0.0)
@@ -716,12 +728,82 @@ class _PhiMRecorder:
         for k in range(self.n_ions):
             integrated = float(dolfinx.fem.assemble_scalar(self._c_avg_forms[k]))
             self.c_i_avg[k, self._step_idx] = integrated / v_ics if v_ics > 0 else 0.0
+        # Codegen-mech state at sample_dofs (gates + assigned currents).
+        # Discovered the first time we see a ``p._<name>`` attribute that
+        # looks like a state Function or per-DOF numpy array.
+        self._record_mech_state(safe)
         if self.slice_extractor is not None:
             self.slice_snapshots.append(self.slice_extractor.eval_snapshot(t_s))
         self._step_idx += 1
 
+    _MECH_STATE_PREFIXES = ("_na_", "_kv_", "_km_", "_ca_", "_kca_", "_cad_")
+    _MECH_CURRENT_NAMES = ("_ina", "_ik", "_ica", "_icl")
+
+    def _record_mech_state(self, safe: np.ndarray) -> None:
+        """Sample codegen-mech state Functions and ASSIGNED currents at
+        sample_dofs each timestep. Lazy discovery — at first call, scan
+        ``p`` for matching attributes and allocate buffers.
+        """
+        p = self.problem
+        if not self._mech_state_keys:
+            for name in dir(p):
+                if not name.startswith("_"):
+                    continue
+                if name in self._MECH_CURRENT_NAMES:
+                    self._mech_state_keys.append(name)
+                    continue
+                if any(name.startswith(pfx) for pfx in self._MECH_STATE_PREFIXES):
+                    val = getattr(p, name, None)
+                    if hasattr(val, "x") and hasattr(val.x, "array"):
+                        self._mech_state_keys.append(name)
+            n_x = len(safe)
+            for k in self._mech_state_keys:
+                self._mech_state_xt[k] = np.zeros(
+                    (n_x, self.n_steps + 1), dtype=np.float64,
+                )
+        for name in self._mech_state_keys:
+            val = getattr(p, name, None)
+            if val is None:
+                continue
+            arr = val.x.array if hasattr(val, "x") else val
+            try:
+                self._mech_state_xt[name][:, self._step_idx] = (
+                    np.asarray(arr)[safe] * self.owns_mask
+                )
+            except Exception:
+                # Mismatched shape or array still uninitialised — leave
+                # row as zeros and try again next step.
+                pass
+
     def __call__(self, step_i: int, t_s: float):
         self._record(t_s)
+
+    def flush_partial(self) -> None:
+        """Write a partial-trace npz with V_m + t up to the current step.
+
+        Lets long-running runs be inspected mid-simulation. The file is
+        overwritten on each call. Atomic via tmp-then-rename so a
+        concurrent reader never sees a partial write.
+        """
+        if self.partial_trace_path is None:
+            return
+        si = self._step_idx  # number of records written so far
+        # np.savez auto-appends ".npz" to string paths but NOT to file
+        # handles, so we open a file handle to a sibling tmp file and
+        # rename on close. Without the handle we'd end up writing to
+        # ``foo.npz.tmp.npz`` and then trying to rename a nonexistent
+        # ``foo.npz.tmp``.
+        tmp = self.partial_trace_path.parent / (
+            self.partial_trace_path.name + ".tmp"
+        )
+        with open(tmp, "wb") as fh:
+            np.savez(fh,
+                     t_ms=self.t_s[:si] * 1e3,
+                     v_mV=self.v_m_xt_V[0, :si] * 1e3,
+                     v_m_xt_V=self.v_m_xt_V[:, :si],
+                     step=si,
+                     n_steps_total=self.n_steps)
+        tmp.replace(self.partial_trace_path)
 
 
 class _RecordingSolverKNPEMI:
@@ -815,15 +897,6 @@ class _RecordingSolverKNPEMI:
                         s.ksp.setOperators(s.A)
                     s.ksp.setUp()
 
-            if p.gating_variables:
-                for model in p.ionic_models:
-                    # Duck-typed so codegen-emitted IonicModel subclasses
-                    # (e.g. HhGenerated) get their gating updates too.
-                    if hasattr(model, "update_t_mod"):
-                        model.update_t_mod()
-                    if hasattr(model, "update_gating_variables"):
-                        model.update_gating_variables()
-
             t_assemble_0 = time.time()
             # Periodic LHS-matrix reassembly. cgx's bilinear form has
             # time-varying coefficients (Nernst-Planck flux involves
@@ -835,47 +908,178 @@ class _RecordingSolverKNPEMI:
             prob = self.recorder.problem
             reuse_forever = bool(getattr(prob, "_reuse_lhs_matrix", False))
             reasm_every = int(getattr(prob, "_reassemble_lhs_every", 1))
-            if reuse_forever and i > 1:
-                lhs_now = False
-            elif reasm_every > 1:
-                lhs_now = (i == 1) or (i % reasm_every == 1)
-            else:
-                lhs_now = True
 
-            if lhs_now:
-                s.assemble()
-            else:
-                with s.b.localForm() as loc: loc.set(0.0)
-                import multiphenicsx.fem.petsc as _mpx
-                _mpx.assemble_vector_block(
-                    s.b, prob.L, prob.a,
-                    bcs=prob.bcs, restriction=prob.restriction,
-                )
+            # Picard fixed-point coupling between PDE solve and gate
+            # updates. cgx's legacy splitting (max_picard=0) updates
+            # gates from V_n then solves PDE for V_{n+1}, leaving a
+            # 1-step lag that drives dt-frequency ringing on stiff HH
+            # dynamics. With max_picard >= 1, we snapshot all
+            # time-evolving state at step start (gates, ion
+            # concentrations, phi_m_prev) and loop:
+            #   restore state -> set phi_m_prev = V_estimate ->
+            #   update gates -> restore phi_m_prev to V_n ->
+            #   assemble + solve -> compute new V_estimate ->
+            #   check convergence.
+            #
+            # IMPORTANT: cgx's variational form uses ``self.wh[0]``
+            # and ``self.wh[1]`` as both "previous timestep solution"
+            # AND "current solution being solved for" (the same
+            # Function objects). After a solve, those Functions hold
+            # c_{n+1}; without snapshotting/restoring, the next Picard
+            # iteration treats c_{n+1}^(k-1) as c_n and advances by
+            # another dt. Same trap applies to phi_m_prev for V_m.
+            from fem_neuron.config import config as _fem_cfg
+            picard_max = max(0, int(_fem_cfg.solver.picard_max_iters))
+            picard_tol_V = float(_fem_cfg.solver.picard_tol_mV) * 1e-3
 
-            if i == 1 and not p.dirichlet_bcs and not p.pin_ecs_potential:
-                s.create_and_set_nullspace()
-            t_solve_0 = time.time()
+            gate_snapshot: dict = {}
+            wh_snapshot: list = []
+            phi_m_prev_n: np.ndarray | None = None
+            if picard_max >= 1:
+                import dolfinx.fem as _dfx_fem
+                # Gate-state Functions (m/h/n + codegen _<mech>_<state>)
+                for _attr_name, _attr_val in list(vars(p).items()):
+                    if not isinstance(_attr_val, _dfx_fem.Function):
+                        continue
+                    if _attr_name in ("m", "h", "n"):
+                        gate_snapshot[_attr_name] = _attr_val.x.array.copy()
+                    elif _attr_name.startswith("_") and (
+                        "_m" in _attr_name or "_h" in _attr_name
+                        or "_n" in _attr_name or "_ca" in _attr_name
+                    ):
+                        if any(_attr_name.endswith(s) for s in (
+                            "_ena", "_ek", "_eca", "_ina", "_ik", "_ica",
+                        )):
+                            continue
+                        gate_snapshot[_attr_name] = _attr_val.x.array.copy()
+                # Solution functions (concentrations + phi_i, phi_e).
+                # functions = [*wh[0], *wh[1]] (ICS first, then ECS).
+                wh_snapshot = [fn.x.array.copy() for fn in functions]
+                # phi_m_prev (= V_n at step start).
+                phi_m_prev_n = p.phi_m_prev.x.array.copy()
 
-            s.ksp.solve(s.b, s.x)
-            s.x.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)
-            n_iters = s.ksp.getIterationNumber()
-            t_post_0 = time.time()
+            n_iters_total = 0
+            # Latest V_{n+1}^(k) estimate; on iter 0 starts from V_n
+            # (since gates need SOMETHING to read on the first pass).
+            V_estimate = phi_m_prev_n.copy() if phi_m_prev_n is not None \
+                         else p.phi_m_prev.x.array.copy()
+            picard_converged_iter = 0
 
-            with mpx_petsc.BlockVecSubVectorWrapper(s.x, dofmaps, p.restriction) as wrap:
-                for w_loc, fn in zip(wrap, functions):
-                    with fn.x.petsc_vec.localForm() as fn_local:
-                        fn_local[:] = w_loc
-            for fn in functions:
-                fn.x.scatter_forward()
+            for picard_k in range(max(1, picard_max + 1)):
+                if picard_max >= 1:
+                    # Restore all time-evolving state to step-start
+                    # values BEFORE updating gates / assembling.
+                    if picard_k > 0:
+                        for _name, _arr in gate_snapshot.items():
+                            getattr(p, _name).x.array[:] = _arr
+                            getattr(p, _name).x.scatter_forward()
+                        for fn, snap_arr in zip(functions, wh_snapshot):
+                            fn.x.array[:] = snap_arr
+                            fn.x.scatter_forward()
+                    # Temporarily set phi_m_prev to the latest V
+                    # estimate so the gate update sees V_{n+1}^(k-1)
+                    # (or V_n on iter 0). The codegen + HH gate
+                    # updates read p.phi_m_prev.x.array.
+                    p.phi_m_prev.x.array[:] = V_estimate
+                    p.phi_m_prev.x.scatter_forward()
 
-            with wh[0][p.N_ions].x.petsc_vec.localForm() as phi_i_loc, \
-                 wh[1][p.N_ions].x.petsc_vec.localForm() as phi_e_loc, \
-                 p.phi_m_prev.x.petsc_vec.localForm() as phi_m_loc:
-                phi_m_loc[:] = phi_i_loc - phi_e_loc
-            p.phi_m_prev.x.scatter_forward()
+                if p.gating_variables:
+                    for model in p.ionic_models:
+                        # Duck-typed so codegen-emitted IonicModel subclasses
+                        # (e.g. HhGenerated) get their gating updates too.
+                        if hasattr(model, "update_t_mod"):
+                            model.update_t_mod()
+                        if hasattr(model, "update_gating_variables"):
+                            model.update_gating_variables()
+
+                if picard_max >= 1:
+                    # Restore phi_m_prev to V_n for the variational
+                    # form. cgx's form uses phi_m_prev for both
+                    # (a) the time-derivative previous V (must be V_n)
+                    # (b) the membrane current explicit term.
+                    # Setting it to V_n keeps role (a) correct;
+                    # the membrane current then uses V_n explicitly,
+                    # which is the same as no-Picard but coupled to
+                    # the new gates. Convergence comes from gates
+                    # tracking V_{n+1}^(k-1) iteratively.
+                    p.phi_m_prev.x.array[:] = phi_m_prev_n
+                    p.phi_m_prev.x.scatter_forward()
+
+                # During Picard iterations the RHS depends on the new
+                # gates+phi_m_prev; the LHS depends on gate-derived
+                # conductances too, so reassemble both. Outside Picard
+                # (k=0 only), respect the LHS-stride policy.
+                if picard_max >= 1 and picard_k > 0:
+                    s.assemble()
+                else:
+                    if reuse_forever and i > 1:
+                        lhs_now = False
+                    elif reasm_every > 1:
+                        lhs_now = (i == 1) or (i % reasm_every == 1)
+                    else:
+                        lhs_now = True
+                    if lhs_now:
+                        s.assemble()
+                    else:
+                        with s.b.localForm() as loc: loc.set(0.0)
+                        import multiphenicsx.fem.petsc as _mpx
+                        _mpx.assemble_vector_block(
+                            s.b, prob.L, prob.a,
+                            bcs=prob.bcs, restriction=prob.restriction,
+                        )
+
+                if i == 1 and picard_k == 0 and not p.dirichlet_bcs and not p.pin_ecs_potential:
+                    s.create_and_set_nullspace()
+                t_solve_0 = time.time()
+
+                s.ksp.solve(s.b, s.x)
+                s.x.ghostUpdate(addv=PETSc.InsertMode.INSERT, mode=PETSc.ScatterMode.FORWARD)
+                n_iters_total += s.ksp.getIterationNumber()
+                t_post_0 = time.time()
+
+                with mpx_petsc.BlockVecSubVectorWrapper(s.x, dofmaps, p.restriction) as wrap:
+                    for w_loc, fn in zip(wrap, functions):
+                        with fn.x.petsc_vec.localForm() as fn_local:
+                            fn_local[:] = w_loc
+                for fn in functions:
+                    fn.x.scatter_forward()
+
+                with wh[0][p.N_ions].x.petsc_vec.localForm() as phi_i_loc, \
+                     wh[1][p.N_ions].x.petsc_vec.localForm() as phi_e_loc, \
+                     p.phi_m_prev.x.petsc_vec.localForm() as phi_m_loc:
+                    phi_m_loc[:] = phi_i_loc - phi_e_loc
+                p.phi_m_prev.x.scatter_forward()
+
+                # Picard convergence check + V_estimate update.
+                # delta = ||V_{n+1}^(k) - V_{n+1}^(k-1)||; on k=0 we
+                # compare to V_n (always large during a stim onset),
+                # so we never accept k=0 as converged.
+                if picard_max >= 1:
+                    V_new = p.phi_m_prev.x.array.copy()
+                    delta = float(np.max(np.abs(V_new - V_estimate)))
+                    if i <= 2 or i % 25 == 0:
+                        print(f"[Picard] step={i} k={picard_k} "
+                              f"delta_V_max={delta*1e3:.6f} mV  "
+                              f"V_m[0]={float(V_new[0])*1e3:+.3f} mV",
+                              flush=True)
+                    V_estimate = V_new
+                    if picard_k > 0 and delta < picard_tol_V:
+                        picard_converged_iter = picard_k
+                        break
+                else:
+                    break  # legacy single-pass
+
+            n_iters = n_iters_total
             t_record_0 = time.time()
 
             self.recorder(step_i=i, t_s=float(t.value))
+
+            # Periodic partial-trace flush — lets long runs be peeked
+            # mid-simulation. Stride from config.solver; 0 = off.
+            from fem_neuron.config import config as _flush_cfg
+            _flush_every = int(_flush_cfg.solver.partial_trace_every_steps)
+            if _flush_every > 0 and (i % _flush_every == 0 or i == n_steps):
+                self.recorder.flush_partial()
             t_step_end = time.time()
             # Accumulate timing across all steps so the per-step report
             # in this driver can show the breakdown.

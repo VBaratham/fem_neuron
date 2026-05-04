@@ -71,6 +71,7 @@ def parse_hoc_subprocess(
     *,
     extra_load_files: list[str] | None = None,
     nrn_load_dlls: list[str] | None = None,
+    mech_global_specs: dict | None = None,
 ) -> dict:
     """Load `hoc_path` in a clean NEURON subprocess and return the parsed cell.
 
@@ -87,6 +88,12 @@ def parse_hoc_subprocess(
         loading the HOC (since the HOC's ``insert <mech>`` calls require
         the mechanisms to be registered with NEURON first). Typically the
         ``./<arch>/.libs/libnrnmech.so`` produced by ``nrnivmodl``.
+    mech_global_specs : dict[str, list[str]] | None
+        ``{suffix: [param_names]}`` allow-list of NMODL GLOBAL parameters
+        to query via ``h.<param>_<suffix>`` after the HOC loads. The
+        caller (typically ``_HFacade.load_file``) builds this from the
+        registered codegen classes' constructor kwargs so we capture
+        any HOC-set GLOBAL overrides (e.g. M&S's ``vshift_na = -5``).
 
     Returns
     -------
@@ -99,6 +106,7 @@ def parse_hoc_subprocess(
         "hoc_path": str(Path(hoc_path).resolve()),
         "extra_load_files": [str(p) for p in (extra_load_files or [])],
         "nrn_load_dlls": [str(p) for p in (nrn_load_dlls or [])],
+        "mech_global_specs": dict(mech_global_specs or {}),
     }
     return _run_subprocess(config)
 
@@ -202,14 +210,23 @@ def _parse_hoc(config: dict) -> dict:
     except Exception:  # pragma: no cover - older NEURONs may name it differently
         pass
 
-    return _serialize_h(h)
+    return _serialize_h(h, mech_global_specs=config.get("mech_global_specs", {}))
 
 
-def _serialize_h(h) -> dict:
+def _serialize_h(h, *, mech_global_specs: dict | None = None) -> dict:
     """Walk h.allsec() + h's point-process collections and serialize."""
     sections = []
     for sec in h.allsec():
         sections.append(_serialize_section(h, sec))
+
+    # Capture HOC-set mechanism GLOBAL parameters. ``psection['density_mechs']``
+    # only carries RANGE values per-section; GLOBALs live as ``h.<param>_<suffix>``.
+    # The caller passes a ``{suffix: [param_names]}`` allow-list of which
+    # globals to query (built from the codegen classes' constructor kwarg
+    # signatures — kwargs the channel actually accepts). M&S sets
+    # ``vshift_na = -5`` this way and that override is critical for
+    # matching its threshold-crossing behavior.
+    mech_globals = _collect_mech_globals(h, mech_global_specs or {})
 
     # IClamps — NEURON keeps point processes alive on their parent
     # section. We collect them by walking h.allsec() and inspecting
@@ -235,10 +252,40 @@ def _serialize_h(h) -> dict:
     }
 
     return {
-        "sections": sections,
-        "iclamps":  iclamps,
-        "globals":  globals_,
+        "sections":     sections,
+        "iclamps":      iclamps,
+        "globals":      globals_,
+        "mech_globals": mech_globals,
     }
+
+
+def _collect_mech_globals(h, specs: dict) -> dict:
+    """For each ``{suffix: [param_names]}`` spec, query ``h.<param>_<suffix>``
+    and capture the value if NEURON recognises the symbol.
+
+    Per-section RANGE PARAMETERs are captured separately via
+    ``psection['density_mechs']``; this catches NMODL GLOBALs (and
+    the ``PARAMETER`` defaults underlying RANGE vars when no section
+    overrides them). The shim merges these into per-section
+    ``_mech_params`` as a low-priority backstop, so a per-section
+    HOC override of the same name still wins.
+    """
+    out = {}
+    for suffix, names in specs.items():
+        params = {}
+        for name in names:
+            symbol = f"{name}_{suffix}"
+            try:
+                val = getattr(h, symbol)
+            except (AttributeError, TypeError):
+                continue
+            try:
+                params[name] = float(val)
+            except (TypeError, ValueError):
+                continue
+        if params:
+            out[suffix] = params
+    return out
 
 
 def _serialize_section(h, sec) -> dict:
@@ -289,6 +336,28 @@ def _serialize_section(h, sec) -> dict:
                 flat[param] = [float(v) for v in arr]
         mechanisms[mech_suffix] = flat
 
+    # Per-section ion reversals + concentrations. ``psection['ions']``
+    # is ``{ion_name: {ena|ek|eca|nai|nao|...: [per-segment-values]}}``
+    # — these are the ASSIGNED-block values NEURON exposes after a
+    # HOC like ``forall ena = 60`` (which does NOT show up under
+    # ``density_mechs``). The shim captures them so we can later plumb
+    # ena/ek/eca into the FEM problem (cgx today computes ion['E']
+    # from initial concentrations via Nernst, which doesn't match
+    # NEURON's "constant ena=60" semantics).
+    ions = {}
+    for ion_name, fields in psec.get("ions", {}).items():
+        flat = {}
+        for k, v in fields.items():
+            arr = list(v)
+            if not arr:
+                continue
+            if all(x == arr[0] for x in arr):
+                flat[k] = float(arr[0])
+            else:
+                flat[k] = [float(x) for x in arr]
+        if flat:
+            ions[ion_name] = flat
+
     return {
         "name":   name,
         "L":      float(sec.L),
@@ -300,6 +369,7 @@ def _serialize_section(h, sec) -> dict:
         "parent": parent,
         "child_x": child_x,
         "mechanisms": mechanisms,
+        "ions": ions,
     }
 
 

@@ -67,6 +67,24 @@ class _VeRecorder:
     def read(self) -> np.ndarray:
         raise NotImplementedError
 
+    def read_imem_nA(self) -> "np.ndarray | None":
+        """Per-segment membrane current trace (n_t × n_seg, nA), if the
+        recorder has it. NEURON-side: yes. fem_neuron-side: returns
+        None — the FEM solve doesn't naturally produce a per-segment
+        i_membrane vector."""
+        return None
+
+    def read_v_m_mV(self) -> "np.ndarray | None":
+        """Per-segment membrane potential trace (n_t × n_seg, mV), if
+        the recorder has it. NEURON-side: yes. fem_neuron-side: None."""
+        return None
+
+    @property
+    def seg_endpoints_um(self) -> "np.ndarray | None":
+        """(n_seg, 2, 3) start/end points of each segment in µm. None
+        on the fem_neuron side."""
+        return None
+
 
 class _FemRecorder(_VeRecorder):
     def __init__(self, h):
@@ -97,29 +115,64 @@ class _NeuronRecorder(_VeRecorder):
         cv.use_fast_imem(1)
 
         seg_vecs: list = []
+        v_vecs: list = []
         endpoints: list[np.ndarray] = []
         for sec in h.allsec():
             n = int(sec.nseg)
             for i, seg in enumerate(sec):
                 vec = h.Vector().record(seg._ref_i_membrane_)
                 seg_vecs.append(vec)
+                v_vecs.append(h.Vector().record(seg._ref_v))
                 endpoints.append(_seg_endpoints_um(sec, i, n))
         self._seg_vecs = seg_vecs
+        self._v_vecs = v_vecs
         self._endpoints_um = np.stack(endpoints, axis=0) if endpoints else \
             np.zeros((0, 2, 3), dtype=np.float64)
 
-    def read(self) -> np.ndarray:
+    def _imem_matrix_nA(self) -> np.ndarray:
+        """(n_t, n_seg) array of i_membrane in nA, materialised once
+        from the per-segment Vector recordings. Cached on the
+        recorder so ``read()`` and ``read_imem_nA()`` share the same
+        snapshot.
+        """
         if not self._seg_vecs:
-            raise RuntimeError("no segments to record from")
+            return np.zeros((0, 0), dtype=np.float64)
+        cached = getattr(self, "_imem_cache", None)
+        if cached is not None and cached.shape[0] == len(self._seg_vecs[0]):
+            return cached
         n_t = len(self._seg_vecs[0])
         n_seg = len(self._seg_vecs)
         i_mat = np.empty((n_t, n_seg), dtype=np.float64)
         for j, vec in enumerate(self._seg_vecs):
             i_mat[:, j] = vec.to_python()
+        self._imem_cache = i_mat
+        return i_mat
+
+    def read(self) -> np.ndarray:
+        if not self._seg_vecs:
+            raise RuntimeError("no segments to record from")
+        i_mat = self._imem_matrix_nA()
         return lsa_v_e_uV(
             i_mat, self._endpoints_um, self._probes_um,
             sigma_S_per_m=self._sigma,
         )
+
+    def read_imem_nA(self) -> np.ndarray:
+        return self._imem_matrix_nA()
+
+    def read_v_m_mV(self) -> np.ndarray:
+        if not self._v_vecs:
+            return np.zeros((0, 0), dtype=np.float64)
+        n_t = len(self._v_vecs[0])
+        n_seg = len(self._v_vecs)
+        v_mat = np.empty((n_t, n_seg), dtype=np.float64)
+        for j, vec in enumerate(self._v_vecs):
+            v_mat[:, j] = vec.to_python()
+        return v_mat
+
+    @property
+    def seg_endpoints_um(self) -> np.ndarray:
+        return self._endpoints_um
 
 
 def _seg_endpoints_um(sec, seg_idx: int, n_seg: int) -> np.ndarray:

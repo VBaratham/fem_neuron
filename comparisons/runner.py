@@ -272,7 +272,7 @@ def _replot(scenario_dir: Path, meta: dict) -> None:
           f"(Δ {v_f[-1]-v_n[-1]:+.3f} mV)")
 
 
-def main(scenario_name: str, replot: bool = False) -> None:
+def main(scenario_name: str, replot: bool = False, neuron_only: bool = False) -> None:
     import os
 
     scenario_dir = (HERE / scenario_name).resolve()
@@ -311,6 +311,25 @@ def main(scenario_name: str, replot: bool = False) -> None:
     t_n, v_n, v_e_n = n_out["t_ms"], n_out["v_mV"], n_out["v_e_uV"]
     probes_um = np.asarray(n_out["probes_um"], dtype=np.float64)
 
+    if neuron_only:
+        # Save NEURON-only trace and exit before paying for the FEM pass.
+        # Used by fit_ms.py to compute the eFEL target without running
+        # the (~25 min) FEM simulation.
+        n_extras_only = {}
+        _CANONICAL_NO = {"t_ms", "v_mV", "v_e_uV", "probes_um"}
+        for k, v in n_out.items():
+            if k in _CANONICAL_NO or v is None:
+                continue
+            try:
+                n_extras_only[k] = np.asarray(v)
+            except (TypeError, ValueError):
+                pass
+        np.savez(scenario_dir / "trace_neuron.npz",
+                 t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
+                 probes_um=probes_um, wall_s=w_n, **n_extras_only)
+        print(f"NEURON-only run complete. V_m at tstop: {v_n[-1]:.3f} mV")
+        return
+
     # --- fem_neuron -----------------------------------------------------
     from fem_neuron import h as h_f
     from fem_neuron.config import config as fem_cfg
@@ -318,12 +337,31 @@ def main(scenario_name: str, replot: bool = False) -> None:
         f_out, w_f = _time("fem_neuron", lambda: scen.run(h_f))
     t_f, v_f, v_e_f = f_out["t_ms"], f_out["v_mV"], f_out["v_e_uV"]
 
+    # Save any scenario-supplied fields beyond the canonical (t, v, v_e,
+    # probes) set. Diagnostics-friendly: scenarios can return per-segment
+    # V_m, NEURON channel/gate vectors, FEM-side codegen state, etc.,
+    # without the runner having to know the names in advance.
+    _CANONICAL = {"t_ms", "v_mV", "v_e_uV", "probes_um"}
+
+    def _extras(out: dict) -> dict:
+        ext: dict = {}
+        for k, v in out.items():
+            if k in _CANONICAL or v is None:
+                continue
+            try:
+                ext[k] = np.asarray(v)
+            except (TypeError, ValueError):
+                pass  # non-numpy-able value; skip
+        return ext
+
+    n_extras = _extras(n_out)
+    f_extras = _extras(f_out)
     np.savez(scenario_dir / "trace_neuron.npz",
              t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
-             probes_um=probes_um, wall_s=w_n)
+             probes_um=probes_um, wall_s=w_n, **n_extras)
     np.savez(scenario_dir / "trace_fem.npz",
              t_ms=t_f, v_mV=v_f, v_e_uV=v_e_f,
-             probes_um=probes_um, wall_s=w_f)
+             probes_um=probes_um, wall_s=w_f, **f_extras)
 
     _plot_overlay(
         scenario_dir, meta,
@@ -341,5 +379,10 @@ if __name__ == "__main__":
     parser.add_argument("--replot", action="store_true",
                         help="Skip the simulation; just regenerate "
                              "overlay.png from existing trace_*.npz files")
+    parser.add_argument("--neuron-only", action="store_true",
+                        help="Run only the NEURON side; skip the FEM "
+                             "simulation. Used by fit_ms.py to compute "
+                             "the target trace without paying for a full "
+                             "FEM pass.")
     args = parser.parse_args()
-    main(args.scenario, replot=args.replot)
+    main(args.scenario, replot=args.replot, neuron_only=args.neuron_only)

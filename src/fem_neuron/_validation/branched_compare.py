@@ -97,6 +97,30 @@ class BranchedScenario:
 
     direct_solver: bool = False
 
+    # NMODL ASSIGNED-block ion reversals (mV). HOC scripts often set
+    # these globally (e.g. M&S's ``forall ena = 60``). cgx computes
+    # ``ion['E']`` from initial concentrations via Nernst; that's
+    # subtly different from NEURON's "constant ena" semantics. The
+    # FEM PDE current keeps using ``ion['E']`` (so concentration
+    # evolution is consistent), but ``problem._ena``/``_ek``/``_eca``
+    # get set so codegen-emitted ``update_gating_variables`` stores
+    # ``_ina``/``_ik``/``_ica`` with the right driving force — which
+    # the cad → cai → kca chain depends on for AP/AHP shape. None
+    # = use cgx Nernst default.
+    ena_mV: float | None = None
+    ek_mV: float | None = None
+    eca_mV: float | None = None
+
+    # Per-section mesh refinement. ``refined_section_indices`` is a
+    # tuple of section indices (into ``sections``) that need a finer
+    # local h_membrane than the global default — typically thin axon
+    # hillock + initial segment in M&S-class cells where diam << the
+    # global h_membrane. Implemented as a second gmsh distance+threshold
+    # field constrained to those sections' surfaces, combined via Min.
+    refined_section_indices: tuple[int, ...] = ()
+    refined_h_membrane_um: float = 0.3
+    refined_grade_distance_um: float = 5.0
+
     # Per-section mechanism specs. When non-empty, each entry is the
     # list of (IonicModel-class, kwargs) tuples to instantiate for the
     # i-th section in `sections`. The mesher emits per-section
@@ -165,7 +189,8 @@ class BranchedSimResult:
 
 
 def _locate_membrane_dofs_at_3d_points(
-    function_space, problem, target_xyz_um: np.ndarray
+    function_space, problem, target_xyz_um: np.ndarray,
+    *, target_gamma_tags=None,
 ):
     """Find one membrane DOF per target 3D position. MPI-aware.
 
@@ -174,20 +199,47 @@ def _locate_membrane_dofs_at_3d_points(
     on distance picks the global winner per target. `chosen_dofs[i]`
     is meaningful only on the owning rank (`owns_mask[i] == True`);
     other ranks have -1.
+
+    ``target_gamma_tags`` (optional, length == n_targets): per-target
+    membrane-tag filter. When set, target i only considers facets with
+    that specific tag — used to pin "soma(0.5)" to soma's facets even
+    when an unrelated section's surface happens to be 3D-closer (e.g.
+    soma cap centers vs hill's lateral surface starts where it exits
+    the soma's bulk volume). None entries fall back to the global
+    gamma_tags union.
     """
     import dolfinx
     from mpi4py import MPI
     fdim = problem.mesh.topology.dim - 1
-    membrane_facets = problem.boundaries.indices[problem.boundaries.values == 4]
-    membrane_dofs = dolfinx.fem.locate_dofs_topological(
-        function_space, fdim, membrane_facets
-    )
-    n_local = function_space.dofmap.index_map.size_local
-    bs = function_space.dofmap.index_map_bs
-    owned_full_mask = membrane_dofs < (n_local * bs)
-    owned_mem_dofs = membrane_dofs[owned_full_mask]
-    dof_coords_m = function_space.tabulate_dof_coordinates()
-    owned_coords_m = dof_coords_m[owned_mem_dofs]
+    # cgx's ``gamma_tags`` is the authoritative list of membrane-facet
+    # tags. Hard-coding ``== 4`` here was wrong: per-section dispatch
+    # in ``branched.py`` emits TAG_MEMBRANE_BASE + i (100+) per section,
+    # not 4. With the bad filter no facets matched and every sample
+    # position silently snapped to dof=-1 → V_m read at array index 0
+    # (some random membrane DOF) for every probe. That's the root cause
+    # of identical V_m traces across iseg/hill/soma in M&S diagnostics.
+    gamma_tags = list(getattr(problem, "gamma_tags", []))
+    if not gamma_tags:
+        gamma_tags = [4]  # fall back to legacy single-tag mesh
+    # Helper: build dof + coord arrays for a given subset of tags.
+    def _membrane_dofs_for_tags(tag_subset):
+        facets = [
+            problem.boundaries.indices[problem.boundaries.values == int(tg)]
+            for tg in tag_subset
+        ]
+        facets = [arr for arr in facets if arr.size > 0]
+        if not facets:
+            return np.zeros(0, dtype=np.int64), np.zeros((0, 3))
+        mf = np.unique(np.concatenate(facets))
+        md = dolfinx.fem.locate_dofs_topological(function_space, fdim, mf)
+        n_local = function_space.dofmap.index_map.size_local
+        bs = function_space.dofmap.index_map_bs
+        owned = md[md < (n_local * bs)]
+        return owned, function_space.tabulate_dof_coordinates()[owned]
+
+    # Default: search across the union of all gamma_tags (legacy
+    # behaviour, fine when the cell has only one membrane tag).
+    union_dofs, union_coords = _membrane_dofs_for_tags(gamma_tags)
 
     targets_m = target_xyz_um * 1e-6
     n = target_xyz_um.shape[0]
@@ -197,13 +249,26 @@ def _locate_membrane_dofs_at_3d_points(
     local_d2 = np.full(n, np.inf, dtype=np.float64)
     local_dof = np.full(n, -1, dtype=np.int64)
     local_xyz = np.zeros((n, 3), dtype=np.float64)
-    if owned_coords_m.shape[0] > 0:
-        for i in range(n):
-            d2 = np.sum((owned_coords_m - targets_m[i]) ** 2, axis=1)
-            best = int(np.argmin(d2))
-            local_d2[i] = float(d2[best])
-            local_dof[i] = int(owned_mem_dofs[best])
-            local_xyz[i] = owned_coords_m[best]
+    for i in range(n):
+        # If a per-target tag was supplied, restrict the search to facets
+        # of that tag. Otherwise use the union.
+        target_tag = (
+            None if target_gamma_tags is None
+            else target_gamma_tags[i]
+        )
+        if target_tag is not None:
+            owned_mem_dofs, owned_coords_m = _membrane_dofs_for_tags(
+                [int(target_tag)],
+            )
+        else:
+            owned_mem_dofs, owned_coords_m = union_dofs, union_coords
+        if owned_coords_m.shape[0] == 0:
+            continue
+        d2 = np.sum((owned_coords_m - targets_m[i]) ** 2, axis=1)
+        best = int(np.argmin(d2))
+        local_d2[i] = float(d2[best])
+        local_dof[i] = int(owned_mem_dofs[best])
+        local_xyz[i] = owned_coords_m[best]
 
     global_min_d2 = np.empty(n, dtype=np.float64)
     comm.Allreduce(local_d2, global_min_d2, op=MPI.MIN)
@@ -280,6 +345,9 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         grade_distance_um=grade_distance_um,
         optimize_netgen=scenario.optimize_netgen,
         per_section_tags=use_per_section_tags,
+        refined_section_indices=scenario.refined_section_indices,
+        refined_h_membrane_um=scenario.refined_h_membrane_um,
+        refined_grade_distance_um=scenario.refined_grade_distance_um,
     )
     mesh_stem = work_dir / "branched"
     mesh_path = cylinder_branched_to_xdmf(mesh_spec, mesh_stem)
@@ -351,6 +419,20 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     cfg_path = work_dir / "scenario.yaml"
     cfg_path.write_text(yaml.safe_dump(cfg))
     problem = ProblemKNPEMI(config_file=str(cfg_path))
+    # Scale ion diffusion coefficients to match NEURON's empirical
+    # Ra. cgx defaults give σ_i ≈ 1 S/m (textbook free-water D's);
+    # NEURON's typical Ra=150 Ω·cm corresponds to σ_i = 0.667 S/m,
+    # which is close to the empirical effective D in cytoplasm
+    # (~0.4-0.6× bulk water). Same scale applied to all three ion
+    # species and to both ICS (Di) and ECS (De) — cgx's ion dict
+    # binds Di and De to the same Constant.
+    _D_scale = float(_fem_config.bio.axial_conductivity_scale)
+    if _D_scale != 1.0:
+        for _D_attr in ("D_Na", "D_K", "D_Cl"):
+            _D = getattr(problem, _D_attr, None)
+            if _D is not None:
+                _D.value = float(_D.value) * _D_scale
+        print(f"[axial conductivity] scaled D_Na/D_K/D_Cl by {_D_scale:.3f}")
     # Per-step LHS reuse — when scenario fields are at the legacy
     # defaults (False / 1), fall back to config.solver.* so users
     # can opt in via the global lever.
@@ -519,6 +601,20 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
     if any(hasattr(m, "update_gating_variables") for m in models):
         problem.gating_variables = True
 
+    # Inject HOC-set ion reversals (in mV) so codegen channels'
+    # ``getattr(p, '_ena', 0.0)`` etc. read the right values when
+    # they store ``_ina``/``_ik``/``_ica``. cgx itself uses
+    # ``ion['E']`` (Nernst from initial concentrations) for the
+    # phi_m PDE current — overriding that would break concentration
+    # evolution semantics — so this only affects the assigned-current
+    # storage that downstream mechanisms (cad → cai → kca) read.
+    if scenario.ena_mV is not None:
+        problem._ena = float(scenario.ena_mV)
+    if scenario.ek_mV is not None:
+        problem._ek = float(scenario.ek_mV)
+    if scenario.eca_mV is not None:
+        problem._eca = float(scenario.eca_mV)
+
     # Per-section membrane capacitance, when supplied. Maps each
     # section's gamma_tag (TAG_MEMBRANE_BASE + i) to its cm in F/m².
     # cgx's variational form then uses the per-tag value in every C_M
@@ -553,6 +649,17 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
         sample_dofs, snapped_um, sample_owns_mask = _locate_membrane_dofs_at_3d_points(
             problem.phi_m_prev.function_space, problem, sample_xyz,
         )
+        # DEBUG: log the snap so we can verify each sample position
+        # actually maps to a distinct membrane DOF.
+        print(f"[shim sample-snap] {len(sample_dofs)} positions:")
+        for i in range(len(sample_dofs)):
+            tgt = sample_xyz[i]
+            snap = snapped_um[i]
+            d_um = np.linalg.norm(snap - tgt)
+            owns = bool(sample_owns_mask[i])
+            print(f"  [{i}] target=({tgt[0]:.2f},{tgt[1]:.2f},{tgt[2]:.2f}) "
+                  f"→ snap=({snap[0]:.2f},{snap[1]:.2f},{snap[2]:.2f}) "
+                  f"dof={int(sample_dofs[i])} dist={d_um:.3f}µm owns={owns}")
     else:
         sample_dofs = np.zeros(0, dtype=np.int32)
         snapped_um = np.zeros((0, 3), dtype=np.float64)
@@ -576,19 +683,79 @@ def run_fem_branched(scenario: BranchedScenario, work_dir: Path,
             grid_um=slice_spec.get("grid_um", 2.0),
             slice_thickness_um=slice_spec.get("slice_thickness_um", 5.0),
         )
+    # Partial-trace path: prefer env-var override (so the user can put
+    # it in a stable, post-run-survivable location like the scenario
+    # dir); otherwise fall back to work_dir (will be deleted with the
+    # tempdir at end of run).
+    import os as _os
+    _ptp_env = _os.environ.get("FEM_NEURON_PARTIAL_TRACE_PATH")
+    _ptp = Path(_ptp_env) if _ptp_env else (work_dir / "trace_fem_partial.npz")
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
         probe_dofs=probe_dofs, slice_extractor=slice_extractor,
         owns_mask=sample_owns_mask,
+        partial_trace_path=_ptp,
     )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder,
     )
     solver.solve()
 
+    # End-of-run full-membrane V_m snapshot: dump V_m at every membrane
+    # DOF + their 3D coords. Lets analysis plot the spatial distribution
+    # without depending on which sample positions we recorded — answers
+    # "is there ANYWHERE on the cell where V_m is dramatically different
+    # from the nearby positions, or is the field really uniform?"
+    import dolfinx as _dolfinx
+    _fdim = problem.mesh.topology.dim - 1
+    _gtags = list(getattr(problem, "gamma_tags", []) or [4])
+    _facets = []
+    for _tg in _gtags:
+        arr = problem.boundaries.indices[problem.boundaries.values == int(_tg)]
+        if arr.size:
+            _facets.append(arr)
+    if _facets:
+        _mfacets = np.unique(np.concatenate(_facets))
+        _mdofs = _dolfinx.fem.locate_dofs_topological(
+            problem.phi_m_prev.function_space, _fdim, _mfacets,
+        )
+        _mcoords = problem.phi_m_prev.function_space.tabulate_dof_coordinates()[_mdofs]
+        membrane_v_m_snapshot_V = problem.phi_m_prev.x.array[_mdofs].copy()
+        membrane_dof_xyz_um = _mcoords * 1e6
+        # Per-DOF tag (which gamma_tag each DOF belongs to). Useful for
+        # coloring the histogram by section identity. -1 = unknown.
+        membrane_dof_tag = np.full(len(_mdofs), -1, dtype=np.int32)
+        for _tg in _gtags:
+            tg_facets = problem.boundaries.indices[problem.boundaries.values == int(_tg)]
+            if tg_facets.size == 0:
+                continue
+            tg_dofs = _dolfinx.fem.locate_dofs_topological(
+                problem.phi_m_prev.function_space, _fdim, tg_facets,
+            )
+            # Map tg_dofs → indices in _mdofs
+            tg_set = set(int(d) for d in tg_dofs)
+            for j, d in enumerate(_mdofs):
+                if int(d) in tg_set and membrane_dof_tag[j] == -1:
+                    membrane_dof_tag[j] = int(_tg)
+    else:
+        membrane_v_m_snapshot_V = np.zeros(0, dtype=np.float64)
+        membrane_dof_xyz_um = np.zeros((0, 3), dtype=np.float64)
+        membrane_dof_tag = np.zeros(0, dtype=np.int32)
+
     extra = {
         "phi_i_xt_V": recorder.phi_i_xt_V.copy(),
         "phi_e_xt_V": recorder.phi_e_xt_V.copy(),
+        "c_i_xt_mol_per_m3": recorder.c_i_xt.copy(),
+        "c_e_xt_mol_per_m3": recorder.c_e_xt.copy(),
+        "ion_names": list(recorder.ion_names),
+        # End-of-run full-membrane V_m at every membrane DOF.
+        "membrane_v_m_snapshot_V": membrane_v_m_snapshot_V,
+        "membrane_dof_xyz_um": membrane_dof_xyz_um,
+        "membrane_dof_tag": membrane_dof_tag,
+        # Codegen-mech state and ASSIGNED currents at sample_dofs per
+        # timestep — populated by _record_mech_state during the solve.
+        # Keys are bare attribute names like ``_na_m``, ``_ina``, etc.
+        "mech_state_xt": {k: v.copy() for k, v in recorder._mech_state_xt.items()},
         # Reproducibility — capture the full config that produced this run.
         # Snapshot is JSON-serializable so callers can persist alongside
         # any artifact (XDMF, MP4, plot PNG) for traceability.

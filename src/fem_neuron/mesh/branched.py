@@ -118,6 +118,16 @@ class BranchedMeshSpec:
     # Membrane facets are classified to their source section by closest
     # centerline (centroid → polyline distance).
     per_section_tags: bool = False
+    # Per-section mesh refinement: indices of sections (into ``sections``)
+    # that should get a finer h_membrane override. Used for thin axon
+    # sections (M&S iseg/hill, diam < 2 µm) that need sub-diameter mesh
+    # resolution to reproduce the cable equation's effective axial
+    # resistance. Implemented as a SECOND distance+threshold size field
+    # constrained to the listed sections' membrane surfaces, combined
+    # with the global field via Min.
+    refined_section_indices: tuple[int, ...] = ()
+    refined_h_membrane_um: float = 0.3
+    refined_grade_distance_um: float = 5.0
 
     @property
     def cell_bbox_um(self) -> tuple[np.ndarray, np.ndarray]:
@@ -187,6 +197,9 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
         bool(spec.optimize_netgen),
         _fc.mesh.primitive_shape,
         int(_fc.mesh.cross_section_n),
+        tuple(int(i) for i in spec.refined_section_indices),
+        float(spec.refined_h_membrane_um),
+        float(spec.refined_grade_distance_um),
     )).encode())
     return h.hexdigest()[:16]
 
@@ -451,15 +464,18 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         gmsh.model.addPhysicalGroup(3, ics_vols, TAG_ICS)
         gmsh.model.addPhysicalGroup(3, [vol_ecs], TAG_ECS)
         gmsh.model.addPhysicalGroup(2, outer_surfs, TAG_OUTER)
-        if spec.per_section_tags:
-            # Classify each membrane surface to its source section by
-            # bounding-box-centroid → closest-centerline distance, and
-            # emit one physical group per section. cgx's `gamma_tags`
-            # handles a list of facet markers as the membrane union, so
-            # no other code paths need to change.
+        # Classify membrane surfaces by section when either per-section
+        # tags or per-section refinement is requested. The bucket list
+        # ``buckets[i]`` is the surfaces belonging to section i.
+        if spec.per_section_tags or spec.refined_section_indices:
             buckets = _classify_surfaces_by_centerline(
                 gmsh.model, mem_surfs, spec.sections,
             )
+        else:
+            buckets = []
+        if spec.per_section_tags:
+            # cgx's `gamma_tags` handles a list of facet markers as the
+            # membrane union, so no other code paths need to change.
             for i, surfs in enumerate(buckets):
                 if surfs:
                     gmsh.model.addPhysicalGroup(
@@ -478,7 +494,54 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         gmsh.model.mesh.field.setNumber(f_th, "DistMin", 0.0)
         gmsh.model.mesh.field.setNumber(f_th, "DistMax", grade_d)
         gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 1)
-        gmsh.model.mesh.field.setAsBackgroundMesh(f_th)
+
+        # Optional per-section refinement: a second Distance+Threshold
+        # field scoped to the membrane surfaces of selected sections
+        # (typically thin axon hillock + initial segment). Combined with
+        # the global field via Min so we take the FINER of the two
+        # everywhere. Tapers from refined_h_membrane_um at the surface
+        # to spec.h_membrane_um (the global membrane size) over
+        # refined_grade_distance_um, after which the global field takes
+        # over and continues grading to h_outer.
+        active_field = f_th
+        if spec.refined_section_indices and buckets:
+            refined_surfs = []
+            for i in spec.refined_section_indices:
+                if 0 <= i < len(buckets):
+                    refined_surfs.extend(buckets[i])
+            if refined_surfs:
+                f_dist_r = gmsh.model.mesh.field.add("Distance")
+                gmsh.model.mesh.field.setNumbers(
+                    f_dist_r, "SurfacesList", refined_surfs,
+                )
+                f_th_r = gmsh.model.mesh.field.add("Threshold")
+                gmsh.model.mesh.field.setNumber(f_th_r, "InField", f_dist_r)
+                gmsh.model.mesh.field.setNumber(
+                    f_th_r, "SizeMin", spec.refined_h_membrane_um,
+                )
+                gmsh.model.mesh.field.setNumber(
+                    f_th_r, "SizeMax", spec.h_membrane_um,
+                )
+                gmsh.model.mesh.field.setNumber(f_th_r, "DistMin", 0.0)
+                gmsh.model.mesh.field.setNumber(
+                    f_th_r, "DistMax", spec.refined_grade_distance_um,
+                )
+                gmsh.model.mesh.field.setNumber(f_th_r, "StopAtDistMax", 1)
+                f_min = gmsh.model.mesh.field.add("Min")
+                gmsh.model.mesh.field.setNumbers(
+                    f_min, "FieldsList", [f_th, f_th_r],
+                )
+                active_field = f_min
+                _phase(
+                    f"per-section refinement: {len(refined_surfs)} surfaces "
+                    f"in {len(spec.refined_section_indices)} sections, "
+                    f"h={spec.refined_h_membrane_um}µm "
+                    f"over {spec.refined_grade_distance_um}µm"
+                )
+            else:
+                _phase("refined_section_indices set but no surfaces matched")
+
+        gmsh.model.mesh.field.setAsBackgroundMesh(active_field)
         _phase("size field set; entering 3D mesh generate")
 
         gmsh.model.mesh.generate(3)

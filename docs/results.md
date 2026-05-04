@@ -352,3 +352,391 @@ C. **Geometry preprocessing**. Finer h_membrane on thin axons; smaller ECS pad.
 - 30-section cylinder_cone+simplify_pt3d trips a separate gmsh failure
   (`HXT 3D mesh failed: duplicate facets` from coincident cylinder caps);
   polygonal_prism doesn't have this issue.
+
+## M5 (Mainen-Sejnowski) deep-dive — FEM cable physics matches NEURON; firing unblocked by σ-tuning (2026-04-30 → 05-01)
+
+After the IClamp / direct-solver unblocking, the M&S `fig1b` protocol
+(0.07 nA × 40 ms at soma, 37°C) still failed to fire. NEURON shows
+the first AP at sim_t≈29 ms; FEM stayed sub-threshold at -62 mV. A
+multi-day debugging session found and fixed five real bugs and
+overturned an early "3D-vs-1D fundamental physics" hypothesis.
+
+### Five bugs found and fixed
+
+1. **Channel celsius not propagated to codegen classes.** Every
+   codegen-emitted IonicModel (`na`, `kv`, `km`, `ca`, `kca`, `cad`)
+   defaulted `celsius=6.3` in its `__init__` and used `self.celsius`
+   for `tadj = q10^((celsius-temp)/10)`. Nothing in the shim's
+   `_build_multi_mech_class_list` was passing `h.celsius`. At HOC's
+   `celsius=37`, channels ran with `tadj ≈ 0.21` instead of the
+   correct `≈ 3.18` — Na conductance at ~7% of intended density and
+   kinetics ~15× too slow. Fix: thread `h.celsius` into the kwargs
+   dict at construction. Memory: `feedback_celsius_propagation_to_codegen.md`.
+
+2. **NMODL GLOBAL parameters not captured.** `psection['density_mechs']`
+   only carries RANGE values per-section; GLOBALs like `vshift`,
+   `q10`, `temp` live as `h.<param>_<suffix>` and never made it to
+   the FEM. M&S's `vshift_na = -5` (vs codegen default `-10`) is a
+   5 mV gating shift, ~1.7× more Na activation at -65 mV. Fix:
+   shim builds a `{suffix: [param_names]}` allow-list from each
+   registered class's kwargs; the HOC subprocess queries
+   `h.<param>_<suffix>` after the HOC loads and merges captured
+   values into `_mech_params` as a low-priority backstop.
+
+3. **Per-section ion reversals not captured.** HOC's `forall ena = 60`,
+   `ek = -90`, `eca = 140` set ASSIGNED ion variables that don't
+   appear in `density_mechs`. cgx was using its own
+   Nernst-from-default-concentrations (~+65, -94, +0 mV) instead of
+   the HOC values. Fix: capture `psection['ions']` per-section, plumb
+   uniform-across-sections values through `BranchedScenario` to
+   `problem._ena/_ek/_eca` after `init_ionic_models`. Affects the
+   stored `_ina/_ik/_ica` values that feed downstream mechanisms
+   (cad → cai → kca chain) but not the FEM PDE phi_m current
+   (which keeps using cgx's `ion['E']`).
+
+4. **Sample-DOF snap silently broken on branched mesh.** The snap
+   function in `_validation/branched_compare.py:_locate_membrane_dofs_at_3d_points`
+   filtered `boundaries.values == 4` (legacy single-tag mesh), but
+   the branched mesher emits `TAG_MEMBRANE_BASE + i = 100, 101, …`
+   per section when `per_section_tags=True`. **No facets matched
+   → every sample position returned `dof = -1` → recorder read
+   `phi_m_prev.x.array[0]` (whatever DOF index 0 happened to be)
+   for every probe.** Result: every M&S V_m diagnostic in this
+   project up to April 30 was reading at one fixed DOF, not the
+   intended sample position. The "iseg/hill/soma all bit-identical"
+   reading that drove the early "single compartment" hypothesis
+   was an artifact of this. Fix: union over `problem.gamma_tags`
+   in the snap. Memory: `feedback_branched_membrane_dof_snap.md`.
+
+5. **σ_i is 1.5× NEURON's `1/Ra=150`** (the headline finding).
+   cgx ships textbook bulk-water diffusion coefficients (D_Na=1.33e-9,
+   D_K=1.96e-9, D_Cl=2.03e-9 m²/s); the resulting ICS conductivity
+   computes to ~1.03 S/m at M&S concentrations. NEURON's empirical
+   `Ra=150 Ω·cm` corresponds to σ_i = 0.667 S/m, and **all of our
+   M&S runs were systematically under-attenuating cable gradients
+   by 30-60% as a result.** Real cytoplasm has effective D ≈
+   0.4-0.6× free-water values due to macromolecular crowding
+   (Kushmerick & Podolsky 1969; Mastro et al. 1984), so NEURON's
+   empirically-tuned Ra implicitly encodes that reduction; cgx's
+   defaults didn't. Fix: new `bio.axial_conductivity_scale` config
+   knob; multiplies all three ion D's after problem construction.
+   Memory: `feedback_axial_conductivity_scale.md`.
+
+### Validation: clean 2-section pas-only test
+
+Built `comparisons/two_section/` to isolate the branched-mesher
+fragment-merge step: a 20-µm fat soma (diam=20) joined end-to-axis
+to a 500-µm thin axon (diam=2), pas only, 0.1 nA at the soma. Cable
+equation predicts a clean gradient driven by `Ra × L / A`; we sweep
+σ to map the σ-vs-gradient relationship.
+
+Cable gradient (axon_far − soma) at t=5 ms steady-state:
+
+| σ scale | Gradient (mV) | % of NEURON |
+|---|---|---|
+| NEURON cable equation | −7.77 | 100% (target) |
+| FEM, σ × 1.0 (default) | −4.63 | **60%** |
+| FEM, σ × 0.65 | −6.67 | **86%** |
+| FEM, σ × 0.40 | **−9.26** | **120%** (overshoots) |
+
+**The gradient ratio crosses 100% somewhere between σ=0.65 and σ=0.40,
+not below.** This refuted an earlier hypothesis that the residual
+14% gap at σ=0.65 was structural (3D smoothing of NEURON's
+discontinuous junction step). The cable physics in cgx is
+quantitatively faithful to NEURON's cable equation; the gap is
+just the σ knob. Interpolating: σ ≈ 0.55-0.58 should match exactly.
+
+### What didn't help (hypotheses tested and rejected)
+
+- **Per-section mesh refinement on thin axon.** Ran with
+  `refined_h_membrane_um=0.5` (3× finer than global) on the M&S
+  pas-only test. iseg-soma gradient unchanged (−0.174 → −0.167 mV;
+  membrane mesh resolution wasn't the bottleneck). Initial run with
+  refined h=0.3 + threshold=2.0 µm classified 76 of 87 sections as
+  thin and segfaulted gmsh's tet-improvement phase from sliver
+  creation; tighter threshold (1.0 µm → 48 sections, 800K tets)
+  survived but didn't change the gradient.
+- **Junction geometry artifacts.** Direct mesh inspection
+  (`comparisons/two_section/inspect_mesh.py`) confirmed the
+  fragment-merge produces the geometrically correct junction — at
+  axon's exit (y=10), the cross-section is the expected π µm² ≈
+  3.14 µm². No measurable artifact at the soma-axon interface.
+- **"Junction smoothing is fundamental 3D-vs-1D"**: refuted by the
+  σ=0.4 overshoot above.
+
+### M&S active firing — current state
+
+With celsius/vshift/ena/snap fixes plus σ × 0.65, the active 1 nA × 5 ms
+diagnostic at iseg shows:
+
+| Metric | NEURON | FEM σ=1.0 | FEM σ=0.65 |
+|---|---|---|---|
+| V_m peak iseg | +57 mV | −34 mV | **−31 mV** |
+| iseg-soma gap at peak | +19 mV | +0.7 mV | **+0.87 mV** |
+| `m_na` peak iseg | 1.000 | 0.474 | **0.562** |
+| `n_kv` peak iseg | 0.405 | 0.007 | 0.010 |
+
+Cell still doesn't fire at σ=0.65. Numbers move in the right
+direction but `m_na` saturates only at 0.56 (vs NEURON's 1.0); m³h
+regen is ~5× weaker than needed. Now that we know σ-tuning closes
+the cable gap fully (not capped at 86%), the next test is M&S at
+σ ≈ 0.55-0.58 where we'd expect 100% cable match — and likely
+recovery of AP firing.
+
+### σ-tuning on M&S — closed and surprising (2026-05-01)
+
+Binary-searched σ on the 2-section pas-only test to 0.4% accuracy:
+σ=0.530 gives 99.6% of NEURON's cable gradient (vs σ=0.65 at 86%
+and σ=1.0 at 60%). Re-ran M&S active 1 nA × 5 ms diagnostic at
+σ=0.53.
+
+**Result: cell still doesn't fire, AND σ=0.53 barely moves the
+M&S iseg-soma gradient vs σ=0.65:**
+
+| Metric | NEURON | FEM σ=0.65 | FEM σ=0.53 |
+|---|---|---|---|
+| V_m peak iseg | +57 mV | −31.0 | **−29.5** |
+| iseg-soma gap | +19 mV | +0.87 | **+0.86** (≈identical) |
+| m_na peak iseg | 1.000 | 0.562 | 0.604 |
+
+The 2-section calibration **does not transfer to M&S geometry**.
+On 2-section pas, σ-tuning gave 60% → 86% → 120% (steep dependence);
+on M&S active, σ-tuning gives 5% → 5% (flat). Going from σ=1.0 to
+σ=0.53 on M&S only buys a 1.5 mV peak depolarization improvement
+and effectively zero gradient improvement.
+
+**Best interpretation:** the M&S iseg gradient is structurally
+constrained by **dendritic loading** — 87 sections of capacitance
+and leak distribute current away from iseg before it can develop
+a local depolarization. The 2-section test didn't have this load
+(sealed-end axon with no fanout), so it was σ-sensitive; M&S has
+80+ dendritic compartments draining current, and that load limits
+the gradient regardless of how we tune ICS conductivity.
+
+The 3D EMI cable physics IS quantitatively right (proven on the
+2-section); but on a real cell with this morphology and load
+distribution, the structural geometry imposes its own limit on
+local depolarization that no parameter knob fixes.
+
+### Verdict on M5 (M&S paper-faithful AP)
+
+**Pure 3D EMI on M&S j7 cannot fire at the paper's 0.07 nA stim
+with published gNa values.** Five real bugs found and fixed along
+the way (the work is solid); but the underlying physics gap
+between 1D cable simplification and 3D EMI's continuous physics
+emerges on real-cell geometry in a way that single-knob calibration
+cannot close.
+
+**Three paths to choose from for closing M5:**
+
+1. **Empirical gNa scaling on thin axon sections** — multiply
+   iseg/hill `gbar_na` by 2-3× to brute-force the regen loop. Loses
+   paper-faithful values but recovers AP firing. ~1 hr.
+2. **Hybrid 1D-cable-axon + 3D-soma architecture** — keep 3D EMI
+   for soma/dendrites, delegate AP initiation to a 1D NEURON-style
+   cable for the thin axon, couple at the soma-axon junction via a
+   flux BC. Major architectural change; weeks.
+3. **Pivot M5 success criterion** — accept 3D EMI gives different
+   thresholds than NEURON's cable on real morphologies, validate
+   on V_e (LFP) front instead, document the V_m firing gap as a
+   known limitation. The original project goal (V_e accuracy) is
+   not blocked by V_m firing matching exactly — V_e from a
+   subthreshold current spread is still informative.
+
+The σ knob (`bio.axial_conductivity_scale`) **stays valuable** for
+clean cable-equation comparisons (e.g. `passive_cylinder`,
+`hh_cylinder`, `two_section`) but is not the cure for branched-cell
+M&S-style firing.
+
+### Ancillary
+
+- The DOF-snap bug (above) means **every M&S V_m diagnostic
+  produced before 2026-04-30 was reading at array index 0**,
+  whatever DOF that was. All such diagnostics need re-running
+  (or re-interpreted as "V_m at one random membrane DOF") before
+  drawing conclusions.
+- Function eval (dolfinx `Function.eval(points)`) is potentially
+  more accurate than DOF snap (sub-vertex FE interpolation) but
+  doesn't solve the per-section-membership filter issue. Worth
+  doing as a generic improvement once the bigger questions land.
+
+## dt-convergence reveals operator-splitting + unbounded-AP entanglement (2026-05-02)
+
+After running a 5-param Bayesian-optimization fit on M&S j7 (axon
+gNa/gKv/gpas/cm scales + global gNa scale, with a multi-component
+loss on eFEL features plus a smoothness penalty std(d²V/dt²)), the
+best firing point #007 (loss=66, V_peak=+63) had a trace where
+post-AP V_m alternated between two values every dt step, never
+repolarizing.
+
+To diagnose, ran the same params at dt=0.005 (5× finer) vs the
+canonical dt=0.025:
+
+| trace | V_peak | V_end | smoothness (full) | smoothness (post-peak) |
+|-------|--------|-------|-------------------|------------------------|
+| NEURON       | +57.19 | -69.97 | 2.86  | 0.28  |
+| FEM dt=0.025 | +69.03 | -14.02 | 45.62 | 47.91 |
+| FEM dt=0.005 | +160.20 | -11.19 | 10.44 | **0.15** |
+
+Two findings:
+
+1. **Operator splitting is the cause of dt-step ringing.** Post-peak
+   smoothness at dt=0.005 (0.15) is *better* than NEURON's (0.28).
+   The ringing came from the FEM PDE solve and channel-update
+   being staggered by one step (currents from old gates + old V_m,
+   PDE advances V_m, then gates updated from new V). At smaller dt
+   the lag shrinks and the ringing disappears.
+
+2. **dt-step ringing was masking unbounded Na overshoot.**
+   Converged peak at dt=0.005 is **+160 mV** — the params BO
+   chose are too excitable for the FEM scheme to bound, but
+   dt=0.025's numerical damping clipped the apparent peak to +69.
+   Even without ringing, V settles at -11 mV plateau and never
+   repolarizes; NEURON's tightly-coupled cable equation keeps the
+   AP at the Na reversal because ina, ik, and dV/dt are computed
+   self-consistently per step.
+
+So the BO fit was guided by the artifact: the smoothness penalty
+on dt=0.025 traces was reflecting operator-splitting ringing, not
+a genuine physical signal. "Best" #007 is actually numerically
+broken — explodes to +160 mV when the artifact goes away.
+
+### Implications
+
+- **Re-running BO at dt=0.005** would search a different parameter
+  region (V_peak bounded). Cost ~5× per eval ≈ 70 hours for 30
+  evals. Not worth it without addressing the structural issue.
+- **Structural fix candidates** that would remove the operator
+  splitting:
+  1. Picard iteration within each dt: alternate PDE solve and
+     gate update until self-consistent. Most direct fix, ~2-5×
+     per dt depending on iteration count.
+  2. Move gate states into the FEM unknowns (implicit alongside
+     V_m). Larger code change, exact one-step coupling.
+  3. Staggered Crank-Nicolson (NEURON's scheme): V at integer
+     steps, gates at half-steps with predictor-corrector. Moderate
+     code change.
+- **Alternative pivot**: accept the operator splitting; don't try
+  to match NEURON's V_m shape on M&S. Use M&S only for V_e (LFP)
+  comparison where small V_m artifacts during the AP are averaged
+  spatially.
+
+### Files
+
+- `scripts/dt_convergence_ms.py` — multi-dt driver
+- `scripts/plot_dt_convergence.py` — comparison plot
+- `comparisons/ms_j7/trace_fem_dt{025,005}.npz` — saved traces
+- `docs/figs/ms_j7_dt_convergence.png` — figure
+
+## Picard fixed-point coupling — implements correctly, but doesn't unlock NEURON-shape AP on M&S j7 (2026-05-02)
+
+Implemented Picard fixed-point iteration in
+`_RecordingSolverKNPEMI.solve()` (cylinder_compare.py) to remove the
+operator-splitting lag between PDE solve and gate update. The
+implementation snapshots all evolving state at step start (gate
+Functions on `p` matching `m`/`h`/`n` or `_<mech>_<state>`, plus
+`wh[0]/wh[1]` and `phi_m_prev`) and per Picard iter:
+
+  1. Restore gates, wh[0], wh[1] to start-of-step values.
+  2. Set phi_m_prev to the latest V_{n+1}^(k) estimate (V_n on iter 0).
+  3. Update gates (using the latest V via the codegen + HH paths,
+     which both read p.phi_m_prev).
+  4. Restore phi_m_prev to V_n for the variational form's
+     time-derivative role.
+  5. Assemble (LHS+RHS — gate-derived conductances change per iter)
+     and solve.
+  6. Compute new phi_m_prev = phi_i - phi_e; check convergence.
+
+Configurable via `solver.picard_max_iters` (0 = legacy operator
+splitting) and `solver.picard_tol_mV` (default 0.1 mV).
+
+### Validation: ringing fixed
+
+With BO's eval-#007 params (the closest firing trace from the BO
+fit) at dt=0.025, picard_max_iters=3:
+
+  | metric | no-Picard dt=0.025 | Picard=3 dt=0.025 |
+  |---|---|---|
+  | V_peak | +69 | +9 |
+  | V_end | -14 | -15 (no AHP) |
+  | post-peak smoothness | 47.9 | 0.15 (BETTER than NEURON's 0.28) |
+
+The dt-step ringing is gone. Picard at native dt=0.025 produces a
+smooth post-AP trace.
+
+### Limitation: still no sharp AP escape regardless of params + dt
+
+Tested four configurations:
+
+  | config | params | dt | V_peak | V_end | shape |
+  |---|---|---|---|---|---|
+  | NEURON (truth) | vanilla | 0.025 | +57 | -70 (after AHP -75) | clean AP |
+  | Picard #007    | gNa×27 effective | 0.025 | +9   | -15 | brief weak spike, plateau |
+  | Picard Tier 1  | vanilla | 0.025 | -50 (no fire) | — | monotonic depolarization |
+  | Picard Tier 2  | gNa×3 (×2 axon, ×1.5 global) | 0.025 | -23 (no fire) | — | plateau |
+  | Picard Tier 3  | vanilla | 0.01  | -55 (no fire) | — | plateau |
+
+None reproduce NEURON's threshold-crossing escape. Smaller dt + Picard
++ σ-tuning gets us within 1-2 mV of NEURON's sub-threshold trajectory,
+but the cell never undergoes the rapid Na+ positive-feedback escape
+that NEURON gets via Crank-Nicolson V-update tightly coupled with
+cnexp gate update at the same time slice.
+
+### Root-cause hypothesis
+
+NEURON's stability at threshold comes from solving the
+cable+gates jointly (CN-half-step + cnexp), so the
+positive-feedback m → V → m loop is captured exactly per dt. Our
+FEM does:
+
+  - Implicit Euler for V_m and concentrations (1st order, dissipative
+    on fast modes)
+  - cnexp for gates (exact — but separated from V solve)
+  - Picard couples them through fixed-point iteration, but the
+    iteration is on a NON-CONTRACTING operator during fast escape:
+    each Picard iter updates gates from V_{n+1}^(k), but the next
+    V_{n+1}^(k+1) doesn't grow back enough for the gates to become
+    even more open in the next iter — the iterative scheme is
+    effectively underdamped.
+
+We see this in the diagnostic prints: at quiescent rest, Picard
+converges in 1-2 iters with delta < 0.1 mV. During the AP rise
+(steps 50-100 of #007), Picard still converges nicely (delta
+~0.0001 mV after 2-3 iters). But during the K-driven repolarization
+attempt of #007 around step 75, delta oscillates between iterations
+(~24 mV residual after max iters), revealing the operator's
+non-contraction at the threshold.
+
+### Implications
+
+- **The "fix the FEM scheme" problem is structural**: needs either
+  (a) a fully implicit gates+V solve (gates as additional FEM
+  unknowns), or (b) a Crank-Nicolson scheme that mirrors NEURON's
+  staggered half-step coupling. Picard alone — even with proper
+  state restoration — isn't enough.
+- **Param fitting doesn't help**: vanilla, modest scale-up, and BO's
+  extreme scale-up all fail to escape (or escape into a broken weak
+  AP). The 5-knob space cannot work around the discretization-driven
+  damping of the AP feedback loop.
+- **The original M5 success criterion (NEURON-matching V_m on j7) is
+  not achievable with the current FEM scheme.** Pivots:
+  - Document this as a characterized limitation; pivot to V_e (LFP)
+    comparison where membrane V_m artifacts average spatially.
+  - Implement a CN scheme for V_m (~weeks of cgx surgery).
+  - Switch to a different ECS-coupling formulation (ferrochromic or
+    1D-cable hybrid).
+
+### Files
+
+- `src/fem_neuron/_validation/cylinder_compare.py` —
+  `_RecordingSolverKNPEMI.solve()` Picard inner loop
+- `src/fem_neuron/_validation/cylinder_compare.py` —
+  `_PhiMRecorder.flush_partial()` periodic-trace writer (used to
+  inspect long Picard runs mid-simulation)
+- `src/fem_neuron/config.py` — `solver.picard_max_iters`,
+  `picard_tol_mV`, `partial_trace_every_steps`
+- `scripts/picard_test_ms.py` — Picard test driver with #007 params
+- `scripts/picard_tier1_vanilla.py`, `picard_tier2_modest.py`,
+  `picard_tier3_finer_dt.py` — intelligent-param test ladder
+- `scripts/peek_partial_trace.py` — inspect mid-run traces
+- `comparisons/ms_j7/trace_fem_picard*.npz` — saved tier traces
