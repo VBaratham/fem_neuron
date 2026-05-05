@@ -250,6 +250,8 @@ class SolverConfig(_OptionGroup):
     iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
     picard_max_iters: int = 0  # 0 = off (legacy operator splitting)
     picard_tol_mV: float = 0.1
+    cn_half_step: bool = False
+    cn_implicit_g: bool = False
     partial_trace_every_steps: int = 0  # 0 = off; N>0 flushes every N steps
 
     _CHOICES: ClassVar = {
@@ -329,6 +331,30 @@ class SolverConfig(_OptionGroup):
             "V_old_iter| across all membrane DOFs, in mV. Lower = "
             "more iterations. 0.1 mV is a tight default for HH APs "
             "(amplitude ~120 mV, so 0.1/120 ≈ 0.1% relative)."
+        ),
+        "cn_half_step": (
+            "Crank-Nicolson half-step time integration. When True, "
+            "each FEM step is split into two dt/2 PDE solves with a "
+            "full-dt gate update at the midpoint, eliminating "
+            "operator-split lag and giving O(dt^2) accuracy (matches "
+            "NEURON's scheme). Mutually exclusive with picard_max_iters "
+            "(if both set, CN-half-step takes precedence). Cost: 2 "
+            "LHS reassemblies + 2 KSP solves per step (~2x wall vs "
+            "legacy implicit-Euler)."
+        ),
+        "cn_implicit_g": (
+            "Linearized-implicit channel-conductance term on the LHS, "
+            "matching NEURON's CN scheme. When True, V-gated channel "
+            "conductances `g(gates)` from each model's "
+            "`_eval_g_for_ion` method are placed on the bilinear "
+            "form's diagonal at membrane DOFs as `dt*g*V_{n+1}`. The "
+            "resulting linear system 'knows' how channel currents "
+            "respond to V at the AP threshold, bounding rapid V "
+            "transients that explicit-on-V_n treatment can't. Pairs "
+            "naturally with cn_half_step but works alone too. Cost: "
+            "small — one extra term per membrane DOF in the LHS "
+            "matrix; KSP convergence may need MUMPS direct solver "
+            "at peak conductance values."
         ),
         "partial_trace_every_steps": (
             "Flush a partial trace npz every N FEM steps. 0 = off "

@@ -628,6 +628,7 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         }
         problem.set_C_M_per_tag(cm_by_tag)
 
+    problem.use_implicit_g_LHS = bool(_fem_config.solver.cn_implicit_g)
     problem.setup_variational_form()
     problem.solver_config["view_ksp"] = False
     ksp_rtol = (

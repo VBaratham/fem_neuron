@@ -181,6 +181,7 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
 
     init_block = _emit_method_init(spec)
     eval_block = _emit_method_eval(spec)
+    eval_g_block = _emit_method_eval_g(spec)
     update_block = _emit_method_update_gating(spec)
 
     cls_lines = [
@@ -197,6 +198,8 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
     cls_lines.extend(init_block.splitlines())
     cls_lines.append("")
     cls_lines.extend(eval_block.splitlines())
+    cls_lines.append("")
+    cls_lines.extend(eval_g_block.splitlines())
     if update_block:
         cls_lines.append("")
         cls_lines.extend(update_block.splitlines())
@@ -344,6 +347,44 @@ def _emit_method_eval(spec: MechSpec) -> str:
         el_si = "self._el_si" if any(p.name == "el" for p in spec.parameters) else "0.0"
         lines.append("        if name == self.nonspecific_carrier:")
         lines.append(f"            return g * (p.phi_m_prev - ion['E']) + {gl_si} * (p.phi_m_prev - {el_si})")
+    lines.append("        return self.zero")
+    return "\n".join(lines)
+
+
+def _emit_method_eval_g(spec: MechSpec) -> str:
+    """`_eval_g_for_ion(ion_idx)` — V-gated conductance for ion idx (UFL).
+
+    Returns ONLY the gating-modulated conductance contribution this
+    channel makes to ion ``idx`` — i.e. the ``gbar * states_product``
+    term whose linear-in-V part should go on the bilinear form's LHS
+    when ``problem.use_implicit_g_LHS`` is enabled. Leak (``g_leak``)
+    and nonspecific currents are excluded (they're slow-varying and
+    keep explicit treatment via ``_eval``); only the rapidly-varying
+    Na/K-style gating conductances need linearization to bound AP
+    transients. Returns ``self.zero`` for ions this channel doesn't
+    write to.
+    """
+    lines = [
+        "    def _eval_g_for_ion(self, ion_idx):",
+        '        """V-gated conductance contribution to ion idx (UFL, S/m²)."""',
+        "        p = self.problem",
+        "        ion = p.ion_list[ion_idx]",
+        "        name = ion['name']",
+    ]
+    bp_currents = _extract_breakpoint_currents(spec)
+    for ion in spec.ions:
+        for write_var in ion.write:
+            if write_var in bp_currents:
+                gating_expr = _gating_expr_for_ion(spec, ion.name, bp_currents[write_var])
+                if gating_expr is not None:
+                    si_param_name = _si_param_for_gating(spec, gating_expr)
+                    cap_ion = ion.name.capitalize()
+                    states_expr = " * ".join(
+                        f"p._{spec.suffix}_{s}"
+                        for s in _states_in_gating(spec, gating_expr)
+                    )
+                    lines.append(f"        if name == '{cap_ion}':")
+                    lines.append(f"            return {si_param_name} * {states_expr}")
     lines.append("        return self.zero")
     return "\n".join(lines)
 

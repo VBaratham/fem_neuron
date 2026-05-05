@@ -508,6 +508,15 @@ class ProblemKNPEMI(MixedDimensionalProblem):
 
         # Total ionic channel current
         I_ch = dict.fromkeys(self.gamma_tags, ufl.ZeroBaseForm(None))
+        # fem_neuron patch: per-tag total V-gated channel conductance
+        # (sum over models and ions). Used by the implicit-g LHS path
+        # to add `dt*g_total*(phi_i-phi_e)` to the phi-equation's LHS.
+        g_implicit_total = dict.fromkeys(self.gamma_tags, ufl.ZeroBaseForm(None))
+        # Per-tag conductance-weighted reversal sum:
+        # `sum_ions g_imp_per_ion * E_ion`. Used by the implicit-g LHS
+        # path on the phi equation's RHS (the V-independent piece that
+        # was previously bundled inside I_ch's explicit `g*(V_n - E)`).
+        g_E_implicit_total = dict.fromkeys(self.gamma_tags, ufl.ZeroBaseForm(None))
 
         # Initialize parts of variational formulation
         for idx, ion in enumerate(self.ion_list):
@@ -526,6 +535,20 @@ class ProblemKNPEMI(MixedDimensionalProblem):
 
             # Initialize dictionary of ionic channel
             ion['I_ch'] = dict.fromkeys(self.gamma_tags, ufl.ZeroBaseForm(None))
+            # fem_neuron patch: per-tag V-gated conductance writing to
+            # this ion. Sum across models. Models without
+            # `_eval_g_for_ion` contribute zero (legacy explicit path).
+            # Seeded with cgx's per-ion leak ``ion['g_leak']`` so the
+            # constant-conductance leak is also linearized-implicit;
+            # leak isn't gating-modulated but moving it to the LHS
+            # tightens the AP/AHP match versus NEURON.
+            if self.use_implicit_g_LHS:
+                ion['g_implicit'] = {tag: ion['g_leak'] for tag in self.gamma_tags}
+                for tag in self.gamma_tags:
+                    g_implicit_total[tag] += ion['g_leak']
+                    g_E_implicit_total[tag] += ion['g_leak'] * ion['E']
+            else:
+                ion['g_implicit'] = dict.fromkeys(self.gamma_tags, ufl.ZeroBaseForm(None))
 
             # Loop over ionic models
             for model in self.ionic_models:
@@ -534,7 +557,12 @@ class ProblemKNPEMI(MixedDimensionalProblem):
                 for gamma_tag in model.tags:
 
                     I_ch_k_ = model._eval(idx)
-                    
+                    if self.use_implicit_g_LHS and hasattr(model, "_eval_g_for_ion"):
+                        g_k_ = model._eval_g_for_ion(idx)
+                        ion['g_implicit'][gamma_tag] += g_k_
+                        g_implicit_total[gamma_tag] += g_k_
+                        g_E_implicit_total[gamma_tag] += g_k_ * ion['E']
+
                     # Add stimulus current if the current cell membrane belongs to
                     # a cell that is stimulated
                     if (gamma_tag in self.stimulus_tags
@@ -617,8 +645,25 @@ class ProblemKNPEMI(MixedDimensionalProblem):
                 C_M_tag = self._C_M_for(gamma_tag)
                 a += i_sign * (alpha_i(i_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vki(i_res)) * dS(gamma_tag)
                 a += e_sign * (alpha_e(e_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vke(e_res)) * dS(gamma_tag)
-                L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M_tag*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
-                L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M_tag*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
+                if self.use_implicit_g_LHS:
+                    # Linearized-implicit V-gated channel conductance:
+                    # the explicit `g_imp*phi_m_prev` part of I_ch_k
+                    # (where g_imp = sum_models V-gated conductances
+                    # writing to this ion) gets moved to the LHS as
+                    # `dt*g_imp*V_{n+1}`. Algebraically the bracket
+                    # `dt*I_ch_k - alpha*C_M*phi_m_prev` becomes
+                    # `dt*I_ch_k - (alpha*C_M + dt*g_imp)*phi_m_prev`
+                    # — the gE-cross-terms cancel, leaving a tidy
+                    # form where g_imp just augments the C_M
+                    # coefficient on the explicit-V side.
+                    g_imp = ion['g_implicit'][gamma_tag]
+                    a += i_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vki(i_res) * dS(gamma_tag)
+                    a += e_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vke(e_res) * dS(gamma_tag)
+                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_i(i_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
+                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_e(e_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
+                else:
+                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M_tag*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
+                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M_tag*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
 
             # Source terms
             L += dt * inner(ion['f_i'], vki) * dxi
@@ -660,8 +705,21 @@ class ProblemKNPEMI(MixedDimensionalProblem):
             C_M_tag = self._C_M_for(gamma_tag)
             a += i_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS(gamma_tag)
             a += e_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS(gamma_tag)
-            L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
-            L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
+            if self.use_implicit_g_LHS:
+                # Linearized-implicit total V-gated conductance for the
+                # phi (charge-balance) equation. Same algebra as the
+                # per-ion case: bracket
+                # `dt*I_ch - C_M*phi_m_prev` becomes
+                # `dt*I_ch - (C_M + dt*g_imp_T)*phi_m_prev` plus
+                # `+dt*g_imp_T*V_{n+1}` on LHS.
+                g_imp_T = g_implicit_total[gamma_tag]
+                a += i_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS(gamma_tag)
+                a += e_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS(gamma_tag)
+                L -= i_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
+                L -= e_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
+            else:
+                L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
+                L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
 
         # fem_neuron patch: bulk current-density source terms (A/m^3) for
         # ICS/ECS volumes. Parallels the MMS f_phi_i/f_phi_e but available
@@ -1036,6 +1094,13 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # `set_iclamp_neumann_by_tag` BEFORE `setup_variational_form`.
         # Empty by default (no Neumann IClamp).
         self.iclamp_neumann_by_tag: dict = {}
+        # fem_neuron patch: linearized-implicit channel-conductance term
+        # on the LHS (NEURON's CN scheme). When True, models exposing
+        # `_eval_g_for_ion(idx)` get their V-gated conductance moved
+        # from the explicit RHS source to a `dt*g*V_{n+1}` term on the
+        # bilinear form's diagonal at membrane DOFs. Off by default;
+        # toggled via fem_neuron.config.solver.cn_implicit_g.
+        self.use_implicit_g_LHS: bool = False
 
         # Ion dictionaries and list
         self.Na = {'name':'Na','g_leak':self.g_Na_leak, 'g_leak_g':self.g_Na_leak_g, 'Di':self.D_Na, 'De':self.D_Na, 'ki_init':self.Na_i_init, 'ke_init':self.Na_e_init, 'ki_init_n' : self.Na_i_n_init, 'ki_init_g' : self.Na_i_g_init, 'z':Constant(self.mesh, 1.0),  'f_e': self.Na_e_f, 'f_i':self.Na_i_f}

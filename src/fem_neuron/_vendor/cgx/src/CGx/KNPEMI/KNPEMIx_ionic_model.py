@@ -506,13 +506,30 @@ class HodgkinHuxley(IonicModel):
 
         # Define voltage-gated currents for sodium or potassium
         # No voltage-gated currents for chloride
-        if ion['name'] == 'Na': 
+        if ion['name'] == 'Na':
             g_k += p.g_Na_bar*p.m**3*p.h # [S/m^2]
         elif ion['name'] == 'K':
             g_k += p.g_K_bar*p.n**4 # [S/m^2]
-        
+
         # Return the total contribution to the ion current density [A/m^2]
         return g_k * (p.phi_m_prev - ion['E'])
+
+    def _eval_g_for_ion(self, ion_idx: int) -> ufl.Coefficient:
+        """V-gated conductance contribution to ion ``ion_idx`` (UFL, S/m²).
+
+        Parallel to ``_eval`` but returns ONLY the gating-modulated
+        conductance (no leak baseline) so the variational form can
+        place the V_{n+1}-dependent part on the LHS for a linearized-
+        implicit CN scheme. Leak stays in ``_eval``'s explicit branch
+        because it doesn't drive rapid AP transients.
+        """
+        p = self.problem
+        ion = p.ion_list[ion_idx]
+        if ion['name'] == 'Na':
+            return p.g_Na_bar * p.m**3 * p.h
+        if ion['name'] == 'K':
+            return p.g_K_bar * p.n**4
+        return self.zero
 
     def _add_stimulus(self,
                     ion_idx: int,

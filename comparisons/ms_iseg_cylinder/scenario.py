@@ -37,7 +37,10 @@ _FIT = _json.loads(_FIT_PATH.read_text()) if _FIT_PATH.is_file() else {}
 _GNA_SCALE = float(_FIT.get("axon_gnabar_scale", 1.0)) * float(_FIT.get("global_gnabar_scale", 1.0))
 _GKV_SCALE = float(_FIT.get("axon_gkv_scale", 1.0))
 _DT_MS = float(_FIT.get("_dt_ms", 0.025))
+_TSTOP_MS = float(_FIT.get("_tstop_ms", 20.0))
 _PICARD_MAX = int(_FIT.get("_picard_max_iters", 0))
+_CN_HALF = bool(_FIT.get("_cn_half_step", False))
+_CN_IMPLICIT_G = bool(_FIT.get("_cn_implicit_g", False))
 
 PROBES_UM = tuple(
     (float(r), 0.0, 50.0) for r in (4.0, 20.0, 60.0, 120.0)
@@ -55,6 +58,8 @@ META = {
             "direct_solver": True,
             "reassemble_lhs_every": 10,
             "picard_max_iters": _PICARD_MAX,
+            "cn_half_step": _CN_HALF,
+            "cn_implicit_g": _CN_IMPLICIT_G,
         },
         "bio": {
             "axial_conductivity_scale": 0.53,  # match j7's cable scaling
@@ -103,7 +108,7 @@ def run(h) -> dict:
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
-    h.tstop = 20.0
+    h.tstop = _TSTOP_MS
     h.dt = _DT_MS
     h.celsius = 37.0  # M&S body temperature
     h.finitialize(-70.0)
