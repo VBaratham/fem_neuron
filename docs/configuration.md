@@ -501,13 +501,15 @@ _Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/g
 | `h_outer_um` | `float` | `80.0` |  | Target tetrahedron edge length in the bulk ECS far from the cell (gmsh size field, SizeMax). |
 | `grade_distance_um` | `float | None` | `None` |  | Width of the transition zone between h_membrane_um and h_outer_um. None = use ecs_pad_um. |
 | `ecs_pad_um` | `float` | `200.0` |  | ECS bounding-box padding beyond the cell's bounding box. Larger = better far-field V_e accuracy + more elements. |
+| `refined_section_diam_threshold_um` | `float` | `0.0` |  | Diameter (µm) below which a section is auto-classified as 'thin' and gets the refined mesh size. 0.0 disables (uniform h_membrane everywhere). |
+| `refined_h_membrane_um` | `float` | `0.3` |  | Target tet edge length near the membrane of thin sections selected by ``refined_section_diam_threshold_um``. |
+| `refined_grade_distance_um` | `float` | `5.0` |  | Distance (µm) over which the refined h grades back up to ``h_membrane_um``. After this distance the global threshold field takes over. |
 
 ### B. Biophysics (`config.bio`)
 
 | Option | Type | Default | Choices | Description |
 |---|---|---|---|---|
-| `hh_reversal_source` | `str` | `'cgx_nernst'` | choices: `'cgx_nernst'`, `'neuron_fixed'`, `'nmodl_assigned'` | Source of HH reversal potentials. 'cgx_nernst' computes from per-ion concentrations (drifts during long sims). 'neuron_fixed' uses NEURON hh.mod's hardcoded values (E_Na=+50, E_K=-77, E_L=-54.3 mV). 'nmodl_assigned' uses whatever the source NMODL declares. |
-| `hh_leak_model` | `str` | `'cgx_per_ion'` | choices: `'cgx_per_ion'`, `'neuron_nonspecific'`, `'both'` | How HH-style leak current is split across ions in our KNP-EMI form. 'cgx_per_ion' uses cgx's per-ion leaks only (matches cgx-HH baseline). 'neuron_nonspecific' uses only NEURON's hh.mod `il` via the carrier ion. 'both' over-counts leak by ~3 S/m². |
+| `axial_conductivity_scale` | `float` | `1.0` |  | Multiplier on all ion diffusion coefficients (D_Na, D_K, D_Cl). Reducing scales σ_i down; ~0.65 matches NEURON's Ra=150 Ω·cm. Also slows ionic mass transport — for short simulations (M&S 40 ms diagnostics) this is fine; for long ion-homeostasis runs keep at 1.0. |
 
 ### C. Numerics (`config.solver`)
 
@@ -519,8 +521,9 @@ _Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/g
 | `reassemble_lhs_every` | `int` | `1` |  | Reassemble the LHS block matrix every N steps. cgx's bilinear form has time-varying coefficients (Nernst-Planck flux uses c_prev) but concentrations evolve slowly vs dt for typical scenarios — N>1 amortizes assembly cost. HH gating affects only the RHS, so this is safe for HH-only runs. 1 (default) = reassemble every step. |
 | `reuse_lhs_matrix` | `bool` | `False` |  | Reuse the step-1 LHS forever (== reassemble_lhs_every=∞). Right for passive cables; risky once concentrations drift. False (default) honors reassemble_lhs_every. |
 | `ksp_nonzero_initial_guess` | `bool` | `True` |  | KSP warm-start — feed previous step's solution as initial guess to the next step's KSP solve. Drops iterations dramatically once the solution stabilizes. True (default) matches cgx default. |
-| `iclamp_method` | `str` | `'neumann'` | choices: `'bulk_source'`, `'neumann'` | How IClamp current is injected into the FEM solve. 'bulk_source' sets ``problem.f_phi_i`` to a volumetric source in a small ICS region near the IClamp's 3D position. 'neumann' (default) places the current as a Neumann condition at the membrane facets of the IClamp's section, matching NEURON's 'current at a 1D node' semantics. |
+| `iclamp_method` | `str` | `'bulk_source'` | choices: `'bulk_source'`, `'neumann'` | How IClamp current is injected into the FEM solve. 'bulk_source' (default) sets ``problem.f_phi_i`` to a volumetric source in a small ICS region near the IClamp's 3D position — gives a localised phi_e gradient, so FEM V_e tracks NEURON's LSA. The historical iterative-solver convergence failure of bulk_source at >30 sections (KSP rtol = 1e-8 stop kicking in before the source signal is resolved) is sidestepped by ``direct_solver=True``, which is the default for cells with >10 sections. 'neumann' applies the current as a Neumann flux on the entire ``gamma_tag`` membrane, which smears phi_e for single-section cells but is well-conditioned at any scale. |
 | `iclamp_inj_radius_um` | `float` | `0.0` |  | Injection sphere radius (µm) for the bulk_source IClamp. 0 = use the shim's heuristic ``max(2.0, sec.diam)``. Set explicitly to control how spatially focal the injection is. Ignored for neumann (which integrates over the whole gamma_tag's facets). |
+| `cn_implicit_g` | `bool` | `True` |  | Linearized-implicit channel-conductance term on the LHS, matching NEURON's Crank-Nicolson scheme. When True (default), V-gated channel conductances ``g(gates)`` from each model's ``_eval_g_for_ion`` method are placed on the bilinear form's diagonal at membrane DOFs as ``dt*g*V_{n+1}``. The resulting linear system 'knows' how channel currents respond to V at the AP threshold, bounding rapid V transients that explicit-on-V_n treatment can't. Disabling reverts to legacy explicit-on-V_n which is unstable for HH-style channels at vanilla densities (single-cylinder runs blow up to V_m > +1000 mV within a few dt steps). |
 
 ### D. Codegen / NMODL (`config.codegen`)
 

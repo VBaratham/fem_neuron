@@ -248,11 +248,7 @@ class SolverConfig(_OptionGroup):
     ksp_nonzero_initial_guess: bool = True
     iclamp_method: str = "bulk_source"
     iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
-    picard_max_iters: int = 0  # 0 = off (legacy operator splitting)
-    picard_tol_mV: float = 0.1
-    cn_half_step: bool = False
-    cn_implicit_g: bool = False
-    partial_trace_every_steps: int = 0  # 0 = off; N>0 flushes every N steps
+    cn_implicit_g: bool = True
 
     _CHOICES: ClassVar = {
         "iclamp_method": ("bulk_source", "neumann"),
@@ -313,56 +309,19 @@ class SolverConfig(_OptionGroup):
             "injection is. Ignored for neumann (which integrates "
             "over the whole gamma_tag's facets)."
         ),
-        "picard_max_iters": (
-            "Picard fixed-point iterations per FEM dt step. The default "
-            "(0) uses cgx's legacy operator splitting where gates are "
-            "updated from V_n then the PDE solves for V_{n+1}, leaving "
-            "a 1-step lag that drives dt-frequency ringing on stiff HH "
-            "dynamics (see docs/results.md 2026-05-02). Setting >=1 "
-            "wraps each step in a loop that snapshots the gate state, "
-            "updates gates from the latest V_{n+1} estimate, "
-            "re-assembles, and re-solves until V_{n+1} stops changing "
-            "by more than ``picard_tol_mV``. Cost: ~1.5-3x per step "
-            "depending on convergence. Recommended values: 3-5 for "
-            "branched cells with HH-style firing."
-        ),
-        "picard_tol_mV": (
-            "Convergence threshold for Picard iteration: max |V_new - "
-            "V_old_iter| across all membrane DOFs, in mV. Lower = "
-            "more iterations. 0.1 mV is a tight default for HH APs "
-            "(amplitude ~120 mV, so 0.1/120 ≈ 0.1% relative)."
-        ),
-        "cn_half_step": (
-            "Crank-Nicolson half-step time integration. When True, "
-            "each FEM step is split into two dt/2 PDE solves with a "
-            "full-dt gate update at the midpoint, eliminating "
-            "operator-split lag and giving O(dt^2) accuracy (matches "
-            "NEURON's scheme). Mutually exclusive with picard_max_iters "
-            "(if both set, CN-half-step takes precedence). Cost: 2 "
-            "LHS reassemblies + 2 KSP solves per step (~2x wall vs "
-            "legacy implicit-Euler)."
-        ),
         "cn_implicit_g": (
             "Linearized-implicit channel-conductance term on the LHS, "
-            "matching NEURON's CN scheme. When True, V-gated channel "
-            "conductances `g(gates)` from each model's "
-            "`_eval_g_for_ion` method are placed on the bilinear "
-            "form's diagonal at membrane DOFs as `dt*g*V_{n+1}`. The "
-            "resulting linear system 'knows' how channel currents "
-            "respond to V at the AP threshold, bounding rapid V "
-            "transients that explicit-on-V_n treatment can't. Pairs "
-            "naturally with cn_half_step but works alone too. Cost: "
-            "small — one extra term per membrane DOF in the LHS "
-            "matrix; KSP convergence may need MUMPS direct solver "
-            "at peak conductance values."
-        ),
-        "partial_trace_every_steps": (
-            "Flush a partial trace npz every N FEM steps. 0 = off "
-            "(traces only written at end of run). Useful for long "
-            "Picard runs where you want to peek at the V_m shape "
-            "mid-simulation. Output goes to the recorder's working "
-            "directory as ``trace_fem_partial.npz`` and is "
-            "overwritten on each flush."
+            "matching NEURON's Crank-Nicolson scheme. When True "
+            "(default), V-gated channel conductances ``g(gates)`` "
+            "from each model's ``_eval_g_for_ion`` method are placed "
+            "on the bilinear form's diagonal at membrane DOFs as "
+            "``dt*g*V_{n+1}``. The resulting linear system 'knows' "
+            "how channel currents respond to V at the AP threshold, "
+            "bounding rapid V transients that explicit-on-V_n "
+            "treatment can't. Disabling reverts to legacy explicit-"
+            "on-V_n which is unstable for HH-style channels at "
+            "vanilla densities (single-cylinder runs blow up to "
+            "V_m > +1000 mV within a few dt steps)."
         ),
     }
 

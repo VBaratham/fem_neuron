@@ -42,7 +42,7 @@ def test_defaults_match_documented_values():
     assert config.codegen.verbatim_handling == "raise"
     assert config.codegen.nonspecific_carrier_ion == "Cl"
     assert config.solver.ksp_rtol == 1e-8
-    assert config.bio.hh_reversal_source == "cgx_nernst"
+    assert config.bio.axial_conductivity_scale == 1.0
 
 
 def test_mutations_persist():

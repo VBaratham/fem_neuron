@@ -1,6 +1,8 @@
 # fem_neuron
 
-**A drop-in NEURON replacement that solves a 3D finite-element EMI model for self-consistent intra- and extracellular potentials — without resorting to the line-source approximation.**
+A drop-in NEURON replacement that solves a 3D finite-element KNP-EMI model
+for self-consistent intra- and extracellular potentials — without resorting
+to the line-source approximation.
 
 ```bash
 # Instead of:
@@ -22,32 +24,51 @@ from fem_neuron import h
 
 ## Why
 
-NEURON's cable equation gives V_m along a 1D tree of cylinders. The standard practice is to reconstruct extracellular potential post-hoc with the **line-source approximation** (LSA): each compartment's transmembrane current is treated as a uniform line source in an infinite homogeneous medium. That's fine in the far field but breaks down close to the membrane — exactly where dense MEAs, near-field LFPs, and ephaptic coupling live.
+NEURON's cable equation gives V_m along a 1D tree of cylinders. The standard
+practice is to reconstruct extracellular potential post-hoc with the
+**line-source approximation** (LSA): each compartment's transmembrane current
+is treated as a uniform line source in an infinite homogeneous medium.
+That's fine in the far field but breaks down close to the membrane —
+exactly where dense MEAs, near-field LFPs, and ephaptic coupling live.
 
-`fem_neuron` solves the **full 3D Extracellular/Membrane/Intracellular (KNP-EMI) PDE system** on a mesh derived from cell morphology, giving physically self-consistent V_i and V_e everywhere in the volume. You write a normal NEURON Python script; the simulation runs on FEM under the hood.
+`fem_neuron` solves the **full 3D Extracellular/Membrane/Intracellular
+(KNP-EMI) PDE system** on a mesh derived from cell morphology, giving
+physically self-consistent V_i and V_e everywhere in the volume. You write
+a normal NEURON Python script; the simulation runs on FEM under the hood.
 
-This is a research-quality replacement for V_e accuracy, not a production-speed replacement for V_m. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) for the realistic scope, performance ceiling, and milestone schedule.
+## Status — what works, what doesn't
 
-## Status
+**fem_neuron is research-quality and works well on simplified geometries
+(single cylinders, two-section cables, simple Y-junctions). It does NOT
+yet work on realistic morphologies reconstructed from pt3d-traced cells.**
 
-**Early development — M6 done.**
+### Works
 
-| Milestone | Status | Headline result |
+| Scenario | Result |
+|---|---|
+| Passive cylinder | V_m at sec(0) matches NEURON within 0.3 mV (graded mesh + 2 mm box) |
+| Single-section HH | Action potential peaks/AHP match NEURON to ~2-3 mV with reversal potentials aligned |
+| FEM-direct V_e validation | LSA on FEM i_mem and LSA on NEURON i_mem agree within 5–7% across r=6 µm to 900 µm |
+| Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
+| Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
+| NMODL → Python codegen | `fem_nrnivmodl` parses standard `.mod` files (HH, passive, etc.); validated end-to-end on hh.mod |
+
+### Does NOT work yet
+
+| Scenario | Symptom | Diagnosis |
 |---|---|---|
-| M1: passive cylinder | ✅ done | V_m at sec(0) matches NEURON to within 0.3 mV (with M3.5 graded mesh + 2 mm box). The previously-reported "4 mV gap explained by KNP-EMI Cl accumulation" was largely numerical (coarse staircase mesh + small box). |
-| M2: minimal `h` shim | ✅ done | `from fem_neuron import h` produces *exact* equivalence to the direct API (acceptance test: 0.0000 mV diff) |
-| M3: HH single compartment | ✅ done | Action potential peaks/AHP match NEURON to ~2-3 mV when reversal potentials are aligned |
-| M3.5: graded ECS mesh + V_e validation | ✅ done | gmsh-based graded mesh shipped (`fem_neuron.mesh.cylinder_graded`). With ecs_pad=1000 µm, LSA on NEURON i_mem and LSA on FEM i_mem agree within 5-7% across r=6 µm to 900 µm; FEM-direct V_e tracks LSA within ~20%. (Fixed three real bugs along the way: sample-position locator, cgx Dirichlet ECS-concentration pins, NEURON i_membrane unit confusion.) |
-| M4 stage 2: two-section straight cable | ✅ done | Linear chain of same-diameter sections through `Section.connect` composes into a single equivalent CylinderScenario; FEM result matches single-cable equivalent to <0.5 mV. |
-| M4 stage 3: branched 3D mesh generator | ✅ done | gmsh-based branched mesher (`fem_neuron.mesh.branched.cylinder_branched_to_xdmf`) builds a graded mesh of multiple connected cylinders. Y-junction IClamp test passes symmetry to <0.1 mV. |
-| M4 stage 4: branched morphology end-to-end | ✅ done | `load_swc()` populates `sec._pt3d` from the SWC chain coords; the shim's `continuerun` routes branched topologies to `run_fem_branched`. Y-junction SWC end-to-end through `from fem_neuron import h` produces correct symmetric V_m. |
-| M4 stage 5: Import3d_* HOC wrappers | ✅ done | `h.Import3d_SWC_read()`, `h.Import3d_GUI(imp, 0)`, and `gui.instantiate(None)` follow the canonical NEURON pattern, building `_Section`s in the shim. Neurolucida3 raises NotImplementedError pointing users to convert to SWC first. |
-| M4.5: performance pass — MPI, warm-start KSP, rtol sweep | ✅ done | MPI-correct refactor (gmsh on rank 0, shared work_dir, MPI-aware DOF locators). Y-junction wall time 1.47× speedup at -n 3 (Apple M2 sweet spot). KSP warm start + rtol=1e-8 verified tight; relaxing to 1e-7 gives V_m drift 70+ mV. |
-| M6: NMODL parser → codegen | ✅ done | `fem_nrnivmodl <dir>` parses each `.mod`, runs Sympy visitors, emits `IonicModel` subclass. NEURON 9.0.1 ships `neuron.nmodl` Python AST so no separate build needed. Validated end-to-end on `hh.mod`: generated `HhGenerated` produces V_m AP peaks within 5 mV of NEURON, V_e at probes matches cgx hand-written HH to 0.01–0.18 µV across r=15–150 µm. VERBATIM blocks raise NotImplementedError up front. |
+| Realistic cells from pt3d morphology (Mainen–Sejnowski 1996, BBP cells) | AP fails to fire; V_iseg-V_soma transient gradient up to 25 mV that takes ms to equilibrate | The boolean-fuse mesher (chain of polygonal-prism primitives + gmsh OCC fuse) leaves internal interfaces between sections that don't transmit charge fast enough for the cable equation to behave NEURON-like. Refining h_membrane doesn't fix it (verified empirically). |
 
-Currently supported NEURON-style API: single `h.Section()`, `pas` / `hh` (built-in) and any `.mod`-defined mechanism via `fem_nrnivmodl`, one `IClamp`, `Vector.record(seg._ref_v)` and `h._ref_t`, `h.finitialize`/`h.continuerun`. The shim auto-configures FEM mesh resolution from NEURON's `sec.L` and `sec.nseg`. Anything else raises `NotImplementedError` with a pointer to the relevant milestone.
+The honest takeaway: **realistic, pt3d-reconstructed neurons are
+currently too difficult to mesh at adequate quality** for the FEM
+solve to match NEURON's compartmental cable physics. This is the
+core open problem; the rest of the stack (HH integration, codegen,
+LSA-vs-FEM validation, V_e accuracy on simple geometries) works.
 
-Roadmap from here: M5 = validate codegen on Mainen–Sejnowski 1996 channels (now mostly trivial — just `compile_mods` on their `.mod` files); M6.5 = HOC-based models drop-in via real NEURON as the parser; M7 = synapses (ExpSyn, NetStim, NetCon — adds NET_RECEIVE block handling to codegen); M8 = Blue Brain single-cell library validation. See [PROJECT_PLAN.md](./PROJECT_PLAN.md) for full milestone descriptions, the progress log, and what's explicitly *not* planned.
+A skeleton-based generalized-cylinder mesher — defining one
+continuous tube along the cell's pt3d skeleton with smooth diameter
+interpolation, no boolean-fuse junction artifacts — would likely
+solve this, but is substantial future work.
 
 ## Install
 
@@ -57,7 +78,9 @@ pip install -e .[dev]
 pytest
 ```
 
-To recreate the env from scratch (Python 3.11 + dolfinx 0.9 + multiphenicsx 0.3.9 — see PROJECT_PLAN for why these specific versions):
+To recreate the env from scratch (Python 3.11 + dolfinx 0.9 +
+multiphenicsx 0.3.9 — these specific versions are pinned because of a
+nanobind binding bug at 0.4.dev1 / Python 3.12+):
 
 ```bash
 conda create -n fem_neuron-env -c conda-forge python=3.11 fenics-dolfinx=0.9 \
@@ -67,64 +90,50 @@ conda run -n fem_neuron-env pip install neuron pyyaml
 conda run -n fem_neuron-env pip install -e ".[dev]"
 ```
 
-### NMODL parser for M6 (parsing custom `.mod` files)
-
-To run published NEURON models that ship custom `.mod` files (Mainen–Sejnowski, BBP cell library, etc.), we need an NMODL parser with a Python AST. **As of 2026-04 this is solved**: NEURON 9.0.1 ships the BBP nmodl Python bindings as `neuron.nmodl`, including the sympy-based DERIVATIVE / KINETIC solvers (`SympySolverVisitor`, `KineticBlockVisitor`, `SympyConductanceVisitor`). No separate build needed — installing `neuron` from pip pulls in `_nmodl.cpython-*.so` and `libpywrapper.dylib`.
-
-The standalone BBP nmodl repo (`BlueBrain/nmodl`) is now [unmaintained](https://github.com/BlueBrain/nmodl); development moved to [`neuronsimulator/nrn`](https://github.com/neuronsimulator/nrn). We track the version that ships with NEURON.
-
-**One install gotcha:** `neuron.nmodl/__init__.py` defaults `NMODLHOME` to `<NRN_PREFIX>/share/nrn`, but the sympy visitors need `<NMODLHOME>/lib/libpywrapper.dylib`, which actually lives at `<NRN_PREFIX>/lib/libpywrapper.dylib`. `fem_neuron._codegen.nmodl_loader` sets `NMODLHOME=<NRN_PREFIX>` automatically before the first `import neuron.nmodl`, so this is invisible to users.
-
-**Status (post-M6):** `from fem_neuron import h` works for the built-in mechanisms (`hh`, `pas`) plus any `.mod`-defined mechanism after running `fem_nrnivmodl`. Validated on `hh.mod` — peak V_m and probe V_e match the hand-written cgx baseline.
-
-**Known M6 limitation: `VERBATIM` blocks won't be supported.** NMODL allows raw C code via `VERBATIM { ... } ENDVERBATIM`, used for cache initializations, calls to external C libraries (e.g. `random123` for stochastic gating), or unit conversions NMODL itself can't express. We can't translate these to Python automatically — they bypass the AST and assume NEURON's runtime ABI. The codegen will detect VERBATIM nodes and raise `NotImplementedError` pointing at the offending file/line; for affected channels you'd hand-port that one mechanism to a Python `IonicModel` subclass. Common cases: standard L5 PC channels (HH, M&S 1996, Hay 2011 in their canonical form) are clean. BBP cell library channels with random123-based stochastic gating are not.
-
 ### Compiling `.mod` files (replaces `nrnivmodl`)
 
-In NEURON, `nrnivmodl` runs a C transpiler/compiler over a directory of `.mod` files and produces a shared library that gets loaded at runtime. fem_neuron's equivalent is a Python codegen: parse each `.mod`, walk the post-Sympy AST, and emit a Python file defining a `CGx ... IonicModel` subclass.
+NEURON's `nrnivmodl` runs a C transpiler over a directory of `.mod` files.
+fem_neuron's equivalent is a Python codegen: parse each `.mod`, walk the
+post-Sympy AST, and emit a Python file defining a `cgx`-style `IonicModel`
+subclass.
 
 ```bash
-# In a directory containing one or more `.mod` files:
 fem_nrnivmodl ./mods/
 # → writes ./mods/_fem_neuron_generated/<suffix>.py for the FEM solver
 # → also runs `nrnivmodl` to produce ./mods/<arch>/libnrnmech.{dylib,so}
 #   for the HOC-side parser (so `insert <suffix>` works in HOC scripts)
 ```
 
-(Equivalent to `python -m fem_neuron.compile_mods ./mods/` — the
-`fem_nrnivmodl` console script is just a friendlier wrapper.)
+(Equivalent to `python -m fem_neuron.compile_mods ./mods/`.)
 
-**Compiled mechs are auto-discovered** — when the shim initializes, it walks the current working directory for `_fem_neuron_generated/` (matching `./_fem_neuron_generated/` and `./*/_fem_neuron_generated/`) and registers every `<suffix>.py` it finds, keyed by NMODL `SUFFIX`. The pattern mirrors NEURON's auto-detection of `./<arch>/.libs/libnrnmech.so` after `nrnivmodl`: compile once in your project dir, then your Python script just works.
+**Compiled mechs are auto-discovered** — when the shim initializes, it
+walks the current working directory for `_fem_neuron_generated/`
+(matching `./_fem_neuron_generated/` and `./*/_fem_neuron_generated/`)
+and registers every `<suffix>.py` it finds, keyed by NMODL `SUFFIX`.
 
 ```python
-# Run from a directory that has _fem_neuron_generated/ either at top
-# level or one subdirectory down — no h.load_mechanisms() needed.
 from fem_neuron import h
 sec = h.Section(name="soma")
 sec.insert("CaT")           # whatever suffix the .mod file declared
 sec.insert("hh")            # built-ins still work alongside generated ones
 ```
 
-If the auto-discovery doesn't find the right directory (mechs in a non-CWD path, multiple parallel libraries, etc.), `h.load_mechanisms()` registers them explicitly:
+If auto-discovery doesn't find the right directory, use:
 
 ```python
 h.load_mechanisms("/path/to/library/_fem_neuron_generated")
 ```
 
-The generated `.py` files are committed-friendly artifacts — easy to inspect, type-check, diff, and edit by hand if a mechanism needs a one-off fix. Re-running the codegen overwrites them; CI can verify regeneration is idempotent.
+The generated `.py` files are commit-friendly artifacts — easy to
+inspect, type-check, diff, and edit by hand if a mechanism needs a
+one-off fix.
 
-**What the codegen does, step by step:**
-1. **Parse**: `neuron.nmodl.dsl.NmodlDriver` builds an AST.
-2. **Symbolic rewrites**: `SympyConductanceVisitor` injects `CONDUCTANCE g_<chan> USEION <ion>` hints into BREAKPOINT; `SympySolverVisitor` solves DERIVATIVE-cnexp blocks into closed-form Rush–Larsen statements (`m = minf - (-m + minf) * exp(-dt/mtau)`); `KineticBlockVisitor` rewrites KINETIC blocks into ODE systems.
-3. **Reject unsupported**: VERBATIM blocks raise `NotImplementedError` early with file/line info.
-4. **Emit**: walk the post-rewrite AST, translate NMODL expressions to Python (`^` → `**`, `exp/fabs/...` → `np.*`, IF/ELSE on the same target → `np.where(...)`), and assemble:
-   - `__init__` with the NMODL `PARAMETER` defaults exposed as keyword args (in NEURON units; the class also stores SI versions for use inside the FEM solve)
-   - `_init` allocates a `dolfinx.fem.Function` per `STATE` variable on the membrane DG-0 space and runs the translated `INITIAL` block to set initial values
-   - `_eval(ion_idx)` returns the per-ion current contribution as a UFL expression, routing the `NONSPECIFIC_CURRENT` (e.g. hh.mod's `il`) through a configurable carrier ion (default `Cl`)
-   - `update_gating_variables` runs the translated post-Sympy `DERIVATIVE` block as a vectorized numpy substep, with V_m converted V → mV and dt converted s → ms at the boundary so the body stays unit-faithful to the source `.mod`
-   - Module-level `vtrap`, `_rates`, etc. for any `FUNCTION` / `PROCEDURE` in the source
-
-**Status (2026-04):** end-to-end pipeline lives at `fem_neuron._codegen` (parser, semantic layer, NMODL→Python translator, emitter). The `compile_mods` CLI ships and is validated against NEURON's bundled `hh.mod` and `passive.mod`. Generated `HhGenerated` produces V_m peaks/AHPs within ~5 mV of NEURON, V_e at 15–150 µm probes within 0.01–0.18 µV of cgx's hand-written `HodgkinHuxley`. See `experiments/m6_hh_generated_compare.py` and `m6_hh_generated_v_e_compare.py`.
+**Known limitation: `VERBATIM` blocks aren't supported.** NMODL allows
+raw C code via `VERBATIM { ... } ENDVERBATIM`. The codegen detects
+VERBATIM nodes and raises `NotImplementedError` pointing at the
+offending file/line. Standard channels (HH, M&S 1996, Hay 2011 in
+their canonical form) are clean; BBP cell library channels with
+random123-based stochastic gating are not.
 
 ## Hello world
 
@@ -149,31 +158,58 @@ h.finitialize(-65.0)
 h.continuerun(20.0)
 ```
 
-For full FEM-vs-NEURON comparison drivers, see `experiments/m1_cable_compare.py` (passive) and `experiments/m3_hh_single_compartment.py` (HH).
+For full FEM-vs-NEURON comparison drivers, see `comparisons/hh_single/`
+(HH single compartment), `comparisons/hh_cylinder/` (HH cable),
+`comparisons/passive_cylinder/` (passive), and
+`comparisons/two_section/` (two-section cable). Run any with:
+
+```bash
+python comparisons/runner.py <scenario_name>
+```
 
 ## How fast is it?
 
-Slow by NEURON standards. The M1 cylinder (60 ms of sim, 1000µm × 10µm cable) takes minutes-to-tens-of-minutes versus sub-second in NEURON — that's the cost of 3D EMI vs 1D cable. The project's value is V_e accuracy, not speed. Realistic scope: tractable for single-cell with detailed morphology, HPC-required for multi-cell, out-of-scope for 1000+-cell networks. Stacked optimizations (iterative solver + MPI + body-fitted meshes + EMI-instead-of-KNPEMI) get us ~100-1000× over the naive baseline; full discussion in [PROJECT_PLAN.md](./PROJECT_PLAN.md#future-work--known-gaps).
+Slow by NEURON standards. A 60 ms passive-cylinder simulation
+(1000 µm × 10 µm cable) takes minutes-to-tens-of-minutes versus
+sub-second in NEURON — that's the cost of 3D EMI vs 1D cable. The
+project's value is V_e accuracy on simplified geometries, not speed.
 
-## What's not in scope
+## Configuration
 
-Briefly (full list in PROJECT_PLAN.md):
+All knobs are in `fem_neuron.config.config`. See
+[`docs/configuration.md`](docs/configuration.md) for the full reference.
+The most-relevant ones:
 
-- GUI tools, `cvode`, bit-for-bit RNG reproduction
-- Full HOC interpreter at runtime (we use real NEURON as the parser internally — invisible to users)
-- Large network simulations (1000+ cells) — physically out-of-reach with full 3D EMI
-
-For everything else (standard channels, synapses, real-cell morphologies, HOC-based models): planned, sequenced through the milestone chart.
+- `solver.direct_solver` — use MUMPS direct factorization (default
+  False; True is needed for cells with >10 sections to avoid
+  iterative-solver convergence failures).
+- `solver.cn_implicit_g` — linearized-implicit channel-conductance LHS
+  term, matching NEURON's CN scheme. Default True; required for
+  HH-style channels at vanilla densities.
+- `bio.axial_conductivity_scale` — multiplier on ion diffusion
+  coefficients (D_Na, D_K, D_Cl). cgx's textbook D values give
+  σ_i ≈ 1 S/m; ~0.65 matches NEURON's Ra=150 Ω·cm.
+- `mesh.ecs_pad_um` — outer ECS box padding around the cell. Smaller
+  is faster but biases V_e via Dirichlet boundary; ≥ 5× outer probe
+  radius is the rule of thumb.
 
 ## Repo layout
 
-- `src/fem_neuron/` — the package itself; `_h.py` is the NEURON-style facade
+- `src/fem_neuron/` — the package; `_h.py` is the NEURON-style facade
+- `src/fem_neuron/_codegen/` — NMODL → Python emitter
+- `src/fem_neuron/mesh/` — gmsh-based mesh builders
 - `src/fem_neuron/_validation/` — analytic cable + NEURON reference + comparison harness
-- `src/fem_neuron/_vendor/cgx/` — vendored [hherlyng/knp-emi-cgx](https://github.com/hherlyng/knp-emi-cgx) (MIT), the FEM math core
-- `experiments/` — runnable scripts; `figures/` are committed for review
+- `src/fem_neuron/_vendor/cgx/` — vendored [hherlyng/knp-emi-cgx](https://github.com/hherlyng/knp-emi-cgx) (MIT). See [`src/fem_neuron/_vendor/cgx/PATCHES.md`](src/fem_neuron/_vendor/cgx/PATCHES.md) for our local modifications.
+- `comparisons/` — FEM-vs-NEURON runnable validation scenarios
 - `tests/` — pytest suite
-- `docs/` — design notes (EMI math, dependency evaluation)
-- `PROJECT_PLAN.md` — the canonical roadmap, scope, and progress log
+- `docs/` — design notes (EMI math, configuration, dependency evaluation)
+
+## What's not in scope
+
+- GUI tools, `cvode`, bit-for-bit RNG reproduction
+- Full HOC interpreter at runtime (we use real NEURON as the parser internally — invisible to users)
+- Large network simulations — physically out-of-reach with full 3D EMI
+- Realistic-cell V_m matching to NEURON — see "Status" above
 
 ## License
 

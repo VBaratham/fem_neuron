@@ -684,18 +684,10 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
             grid_um=slice_spec.get("grid_um", 2.0),
             slice_thickness_um=slice_spec.get("slice_thickness_um", 5.0),
         )
-    # Partial-trace path: prefer env-var override (so the user can put
-    # it in a stable, post-run-survivable location like the scenario
-    # dir); otherwise fall back to work_dir (will be deleted with the
-    # tempdir at end of run).
-    import os as _os
-    _ptp_env = _os.environ.get("FEM_NEURON_PARTIAL_TRACE_PATH")
-    _ptp = Path(_ptp_env) if _ptp_env else (work_dir / "trace_fem_partial.npz")
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
         probe_dofs=probe_dofs, slice_extractor=slice_extractor,
         owns_mask=sample_owns_mask,
-        partial_trace_path=_ptp,
     )
     solver = _RecordingSolverKNPEMI(
         problem, solver_config=problem.solver_config, recorder=recorder,

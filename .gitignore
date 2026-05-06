@@ -34,3 +34,16 @@ output/
 # examples/figures/
 comparisons/*/cells
 comparisons/*/trace_*.npz
+
+# Experimental / diagnostic scripts kept locally but excluded from
+# the public release. Re-add specific items individually with
+# `git add -f` if you want them in the repo.
+experiments/
+scripts/
+comparisons/ms_j7/
+comparisons/ms_iseg_cylinder/
+docs/figs/ms_j7_*.png
+
+# Internal dev docs kept locally but not in the public release.
+PROJECT_PLAN.md
+docs/results.md
