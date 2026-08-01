@@ -4,6 +4,30 @@ Monthly automated scan for new EMI / KNP-EMI / neuron-FEM literature and tooling
 
 ---
 
+## 2026-08-01 — August 2026 watch (window: 2026-05-01 → 2026-08-01)
+
+*2 papers found. Repo activity: emimesh one minor fix (May 26, _vtk import); knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
+
+---
+
+## 2026-08-24 — Gatti, Benedusi, Pezzuto: myelinated-axon EMI/KNP-EMI (DD28 Springer, forthcoming)
+
+- **Type:** book-chapter (forthcoming — due August 24, 2026)
+- **Source:** https://link.springer.com/book/9783032269454 (Lecture Notes in Computational Science and Engineering, ISBN 978-3-032-26945-4)
+- **Authors / Maintainers:** Alessandro Gatti, Pietro Benedusi, Simone Pezzuto
+- **Relevance:** Chapter in the DD28 (28th International Conference on Domain Decomposition Methods, KAUST 2024) Springer proceedings, not yet shipped as of this run. Uses both the EMI framework and the KNP-EMI extension to simulate action-potential propagation in 3D myelinated and unmyelinated axon bundles at the cellular level, with finite element discretization and tailored iterative solvers. Benedusi is the same author as the SIAM SISC scalable-solver paper already in our prior art; Pezzuto brings cardiac-EMI expertise (cross-pollination). The myelinated-axon geometry and ephaptic coupling results are a direct validation target for fem_neuron once multi-section morphologies are supported (M3). Watch for arXiv companion paper — none posted as of this run.
+
+---
+
+## 2026-05-29 — Masri, Kirk, Hauge, Kuchta: DG method for EMI (IMA J. Num. Analysis)
+
+- **Type:** paper
+- **Source:** https://doi.org/10.1093/imanum/drag012 (preprint: https://arxiv.org/abs/2411.02646)
+- **Authors / Maintainers:** Rami Masri, Keegan L. A. Kirk, Eirill Hauge, Miroslav Kuchta
+- **Relevance:** Published online May 29, 2026 in IMA Journal of Numerical Analysis. Formulates and fully analyses interior-penalty discontinuous Galerkin (IP-DG) methods for the time-dependent EMI cell-by-cell model, including optimal a-priori error estimates in energy and L² norms. Kuchta (Simula) is the same author as the CutFEM-EMI paper in our prior art. The DG approach delivers local conservation, which matters for long-time simulations where CG can drift in ion mass balance. Not an immediate replacement for our cgx CG formulation, but if fem_neuron encounters conservation issues in KNP-EMI simulations this paper provides the theoretical grounding and convergence rates for a future DG upgrade path. The IP-DG interface treatment (bilinear form on Γ coupling u_i, u_e through the capacitive BC) may also be reusable for our mixed-dimensional interface assembly in FEniCSx.
+
+---
+
 ## 2026-05-01 — May 2026 watch (window: 2025-12-01 → 2026-05-01)
 
 *First run; start date set to 2025-12-01 per protocol.*
