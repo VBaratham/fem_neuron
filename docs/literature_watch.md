@@ -4,6 +4,30 @@ Monthly automated scan for new EMI / KNP-EMI / neuron-FEM literature and tooling
 
 ---
 
+## 2026-11-01 — November 2026 watch (window: 2026-08-01 → 2026-11-01)
+
+*0 new papers found. Repo activity: emimesh major overhaul (surface_nets, fill_handles, quadratic meshes, imagemesh migration); andreavs/neuro-electrodiffusion-viz adds realistic neuron geometries (new repo, not previously tracked); knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
+
+---
+
+## 2026-10-27 — emimesh: surface_nets, fill_handles, quadratic meshes, imagemesh migration
+
+- **Type:** repo-activity
+- **Source:** https://github.com/scientificcomputing/emimesh/commits/main
+- **Authors / Maintainers:** Marius Causemann (Simula Research Laboratory)
+- **Relevance:** Burst of ~35 commits from October 3–27, 2026 — the biggest single-month overhaul of emimesh to date. Four substantive changes: (1) **surface_nets** replaces the previous surface-extraction step, producing a cleaner multi-label surface that better separates cells from ECS; (2) **fill_handles** closes topological tunnels through cell membranes (morphological artifacts in EM segmentation that would create non-simply-connected intracellular domains — exactly the kind of defect that breaks the FEM solve); (3) **optional quadratic meshes** — setting `meshing: curved: true` promotes tetrahedra to 10-node elements and snaps nodes to the input surface, reducing mean surface distance from 3.4 nm to 1.0 nm and cell volume error from 7.5% to 1.9%; (4) **imagemesh migration** — the image-processing layer was moved into a new `imagemesh` package with a numba-based parallel resampler replacing dask. The output is still XDMF with a `label` array (1=ECS, 2…N=cells), read directly by FEniCSx. The quadratic-mesh feature is potentially useful for fem_neuron: curving could reduce the membrane-area/volume discrepancies that contribute to V_m mismatch in realistic morphologies.
+
+---
+
+## 2026-10-16 — andreavs/neuro-electrodiffusion-viz: realistic neuron and spiny-dendrite KNP-EMI meshes
+
+- **Type:** repo-activity
+- **Source:** https://github.com/andreavs/neuro-electrodiffusion-viz/issues/63 and PR #89
+- **Authors / Maintainers:** Andreas V. Solbrå and contributors
+- **Relevance:** New repo not previously tracked. Browser-based KNP-EMI visualization tool with its own Rust/WASM `ed-emi` / `ed-knp` solver. In October 2026, PR #89 added three gmsh-generated tetrahedral meshes for realistic neuron geometries: a stylised neuron (soma + apical/basal dendrites + axon; 30k tets), a spiny dendrite with five spines (15k tets), and a Hay 2011 L5b pyramidal cell (soma + proximal dendrites; 19k tets). Meshes are generated with gmsh 4.15.2 + OpenCASCADE via boolean union/fragment of tubes, balls, and ellipsoids — the same approach fem_neuron currently uses and that fails for realistic cells due to internal-interface artifacts. This project's gmsh scripts (`tools/meshes/generate.py`) are worth examining: they impose strict quality guards (mesh split detection, minimum tet quality 1e-3) and refine near the membrane, which may inform fixes to our mesher. The browser solver does not need to match NEURON cable physics, so this is not evidence that the gmsh-OCC approach solves fem_neuron's core problem — but the mesh-generation scripts are the most concretely reusable item from this run.
+
+---
+
 ## 2026-08-01 — August 2026 watch (window: 2026-05-01 → 2026-08-01)
 
 *2 papers found. Repo activity: emimesh one minor fix (May 26, _vtk import); knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
