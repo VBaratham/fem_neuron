@@ -4,6 +4,39 @@ Monthly automated scan for new EMI / KNP-EMI / neuron-FEM literature and tooling
 
 ---
 
+## 2026-12-01 — December 2026 watch (window: 2026-11-01 → 2026-12-01)
+
+*2 items found. arXiv: Centofanti/Benedusi et al. multi-GPU EMI acceleration in FEniCSx (arXiv:2611.03181, Nov 2). Repo activity: emimesh adds `separate_cells` integer-programming feature for EM reconstructions (Nov 23), plus joint-surface speedup and topology-repair updates (Nov 7–8). knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
+
+---
+
+## 2026-11-23 — emimesh: separate_cells via integer programming (HiGHS)
+
+- **Type:** repo-activity
+- **Source:** https://github.com/scientificcomputing/emimesh/commit/3874eb0
+- **Authors / Maintainers:** Marius Causemann (Simula Research Laboratory)
+- **Relevance:** Adds a new `separate_cells` operation that removes remaining inter-cell contacts in multi-cell EM image segmentation after `separate_labels` runs — without disconnecting any cell piece and without creating new topological pinches. The algorithm casts each contact site as a small binary integer program solved with HiGHS: free voxels near the contact are either kept, converted to ECS, or reassigned, subject to separation, connectivity, and pinch-prevention constraints, with voxels-changed as the objective. Sites are solved in parallel across eight colour groups (deterministic, block-parallelisable). The example in the readme changes 11 voxels to separate a pair of touching fan-shaped neurites. This is specifically relevant to the EM-reconstruction path in emimesh, not directly to SWC-derived geometries — but it rounds out emimesh as the most complete option for mesh generation from segmented EM data, which may become fem_neuron's recommended multi-cell workflow once M3 (multi-section morphologies) lands.
+
+---
+
+## 2026-11-08 — emimesh: joint_surface O(n) speedup and cap guard
+
+- **Type:** repo-activity
+- **Source:** https://github.com/scientificcomputing/emimesh/commit/8eccf0e
+- **Authors / Maintainers:** Marius Causemann (Simula Research Laboratory)
+- **Relevance:** Two smaller changes merged in the `speedup-joint-surface` branch: (1) an `_compact` helper replaces `np.unique(..., return_inverse=True)` in `joint_surface` with an O(n) boolean-mask + flatnonzero remap, eliminating a sort-and-deduplicate step on the vertex index array; (2) a cap-guard ensures that cap faces on cut planes never fold. No benchmark numbers are given but the O(n) path removes the dominant bottleneck for large multi-block volumes. Minor improvement to emimesh performance; no action needed in fem_neuron.
+
+---
+
+## 2026-11-02 — Centofanti, Pachev, Steyer, Trotter, Benedusi: multi-GPU EMI in FEniCSx (arXiv:2611.03181)
+
+- **Type:** preprint
+- **Source:** https://arxiv.org/abs/2611.03181
+- **Authors / Maintainers:** Edoardo Centofanti, Benjamin Pachev, Joshua Steyer, James D. Trotter, Pietro Benedusi (Simula / EPFL)
+- **Relevance:** Extends cuDOLFINx — a GPU-enabled extension of DOLFINx — to assemble mixed-dimensional interface problems (specifically the EMI model) on GPUs, paired with GPU-resident Krylov solvers and AMG preconditioning. Benchmarked on 3D cardiac geometries with up to 8000 cells and 22M DOFs on a single NVIDIA GH200 node: assembly equivalent to ~2 CPU nodes (144-core) in strong scaling; solver faster than CPU at all tested scales on a realistic geometry. Code is open-source (no link given in the abstract). **Cardiac focus, not neural** — but Benedusi is a co-author of the scalable KNP-EMI SIAM SISC paper already in our prior art, and cuDOLFINx is a potential path for GPU-accelerating fem_neuron's FEM assembly and solve when problem sizes exceed what a single CPU node can handle. Suggests checking whether cuDOLFINx exposes the same `dolfinx` API so that our FEniCSx code could be run on GPU without code changes.
+
+---
+
 ## 2026-11-01 — November 2026 watch (window: 2026-08-01 → 2026-11-01)
 
 *0 new papers found. Repo activity: emimesh major overhaul (surface_nets, fill_handles, quadratic meshes, imagemesh migration); andreavs/neuro-electrodiffusion-viz adds realistic neuron geometries (new repo, not previously tracked); knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
