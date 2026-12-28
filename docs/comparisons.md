@@ -35,7 +35,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
-| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +58 vs +57 mV, 0.07 ms after NEURON; soma peak +55 vs +38 mV |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | with the axon moved to the soma surface: iseg AP +59 vs +57 mV, 0.43 ms late; soma peak +31 vs +38 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | run pending |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
 
@@ -114,8 +114,31 @@ initial segment and [Ca]_i, NEURON vs FEM:
 
 ![ms_j7_diag variable-by-variable](../comparisons/ms_j7_diag/diag_compare.png)
 
-Open item: the FEM soma tracks the initial segment more closely than
-NEURON's does (soma peak +55 vs +38 mV, AHP −69 vs −53 mV).
+**Both plots above, and the summary figure's j7 panel, predate the
+membrane-tagging fix.** The mesher used to give each membrane face to the
+section with the nearest centerline, so the soma kept only 413 of its
+1543 µm² and 128 µm² of it got the axon's Na density. That inflated the
+soma AP. `axon_shift_compare.py` shows what fixing it does:
+
+![j7 tagging and axon placement](../comparisons/ms_j7_diag/axon_shift_compare.png)
+
+| Run | iseg peak | soma peak | soma min after AP |
+|---|---|---|---|
+| NEURON | +57.2 mV @ 2.40 ms | +38.4 mV @ 2.55 ms | −53.2 mV |
+| NEURON, soma membrane ×1.98 | +57.0 mV @ 2.53 ms | +36.3 mV @ 2.68 ms | −57.9 mV |
+| FEM, old tagging | +56.2 mV @ 2.73 ms | +52.3 mV @ 2.83 ms | −62.5 mV |
+| FEM, fixed tagging | +54.4 mV @ 3.08 ms | +2.4 mV @ 3.48 ms | −27.1 mV |
+| FEM, fixed tagging, axon moved | +59.2 mV @ 2.83 ms | +30.9 mV @ 2.98 ms | −54.7 mV |
+
+The axon has no traced points, and NEURON's `define_shape()` starts it at
+the soma's center, burying the whole hillock (no membrane, no Na
+channels). `FEM_AXON_SHIFT_UM=11.3` slides it out to the soma surface.
+
+Open items: the FEM soma has 1.98× NEURON's membrane because the mesh
+includes the cylinder's end caps; giving NEURON the same area accounts
+for about 0.13 of the 0.43 ms delay and 2 of the 7 mV soma shortfall.
+The rest is unexplained. Four of the six dendrite trunks also start
+13–15 µm inside the soma.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
