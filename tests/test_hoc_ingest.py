@@ -159,7 +159,7 @@ def test_per_section_heterogeneous_mechs_dispatch(tmp_path: Path):
     p.write_text(textwrap.dedent("""\
         load_file("stdrun.hoc")
         create soma, dend1, dend2
-        soma { L=20 diam=10 nseg=1 insert hh }
+        soma { L=20 diam=10 nseg=1 insert hh gnabar_hh=0.05 }
         dend1 { L=200 diam=10 nseg=5 insert pas g_pas=0.0003 e_pas=-65 }
         dend2 { L=200 diam=10 nseg=5 insert pas g_pas=0.0003 e_pas=-65 }
         connect dend1(0), soma(1)
@@ -180,11 +180,12 @@ def test_per_section_heterogeneous_mechs_dispatch(tmp_path: Path):
     # would do.
     from fem_neuron._h import _build_multi_mech_class_list
     from fem_neuron.mechanisms.passive import PassiveLeak
-    from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
+    from fem_neuron.mechanisms._generated.hh import HhGenerated
 
     soma_models = _build_multi_mech_class_list(by_name["soma"], h._mech_registry)
     assert len(soma_models) == 1
-    assert soma_models[0][0] is HodgkinHuxley
+    assert soma_models[0][0] is HhGenerated
+    assert soma_models[0][1]["gnabar"] == pytest.approx(0.05)
 
     for dend_name in ("dend1", "dend2"):
         dend_models = _build_multi_mech_class_list(

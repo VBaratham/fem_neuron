@@ -382,9 +382,11 @@ class BioConfig(_OptionGroup):
     # untouched.
     axial_conductivity_scale: float = 1.0
     reversal_source: str = "mechanism"
+    match_membrane_area: str = "off"
 
     _CHOICES: ClassVar = {
         "reversal_source": ("mechanism", "nernst", "nmodl_assigned"),
+        "match_membrane_area": ("off", "soma"),
     }
     _HELP: ClassVar = {
         "reversal_source": (
@@ -397,6 +399,14 @@ class BioConfig(_OptionGroup):
             "'mechanism' (default) keeps each generated class's default "
             "(codegen.reversal_source_default). Ca and NONSPECIFIC "
             "currents always use their fixed reversal."
+        ),
+        "match_membrane_area": (
+            "'soma': scale the root section's capacitance and channel "
+            "currents so its membrane totals NEURON's lateral area "
+            "(pi*diam*L). The mesh also counts the soma cylinder's end "
+            "caps, which doubles M&S j7's soma membrane (1543 vs 779 "
+            "µm²). The shape is unchanged. Needs per-section mechanisms. "
+            "'off' (default): use the meshed area."
         ),
         "axial_conductivity_scale": (
             "Multiplier on all ion diffusion coefficients (D_Na, D_K, "

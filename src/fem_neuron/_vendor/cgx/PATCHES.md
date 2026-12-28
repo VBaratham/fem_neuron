@@ -85,6 +85,10 @@ still produces the upstream behavior.
 - **Line ~1127** — `_C_M_for(gamma_tag) -> Constant`. Returns the
   C_M Constant for a given tag (per-tag override or global default).
 
+- `set_membrane_area_scale(by_tag: dict[int, float])` — factor on every
+  capacitive/channel integral over a membrane tag (`_membrane_area_scale_for`);
+  unscaled tags keep the original form.
+
 - **Line ~1133** — `set_iclamp_neumann_by_tag(by_tag: dict[int, Constant])`.
   Register IClamp current density at membrane facets. Must be called
   before `setup_variational_form` so the form picks up the source.

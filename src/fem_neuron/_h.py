@@ -1119,6 +1119,7 @@ class _HFacade:
                 # hand-written ``HodgkinHuxley`` class with its per-ion
                 # leak split is still selectable by passing
                 # ``mechanism="hh"`` directly to the validation runners.
+                _warn_ignored_hh_params(self._sections)
                 mechanism = "hh_generated"
             else:
                 mechanism = "custom"
@@ -1325,6 +1326,10 @@ class _HFacade:
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
             sample_section_indices=tuple(sample_sections),
+            area_matched_sections=(
+                tuple(i for i, s in enumerate(kept_sections) if s._parent_section is None)
+                if _fem_config.bio.match_membrane_area == "soma" else ()
+            ),
             probe_positions_um=tuple(self._v_e_probes_um),
             ena_mV=ena_mV,
             ek_mV=ek_mV,
@@ -1573,7 +1578,7 @@ def _build_multi_mech_class_list(
 ) -> list[tuple[type, dict]]:
     """Build the (IonicModel-class, kwargs) list for cgx multi-mech dispatch.
 
-    Built-ins (`pas`, `hh`) route to their hand-written cgx classes
+    Built-in `pas` routes to PassiveLeak and `hh` to the bundled codegen class
     with the per-section parameters captured by `_apply_builtin_mech_params`;
     everything else is a codegen-emitted class from the registry, run
     with its `.mod`-file defaults (per-section param plumbing for
@@ -1597,11 +1602,15 @@ def _build_multi_mech_class_list(
                 "ion_name": "Cl",
             }))
         elif mech_name == "hh":
-            from CGx.KNPEMI.KNPEMIx_ionic_model import HodgkinHuxley
-            out.append((HodgkinHuxley, {
-                "use_Rush_Larsen": True,
-                "time_steps_ODE": 25,
-            }))
+            # Same codegen translation of NEURON's hh.mod as the uniform path.
+            from fem_neuron.mechanisms._generated.hh import HhGenerated
+            from fem_neuron.config import config as _fc
+            kw = {**sec._hh, "time_steps_ODE": 25}
+            if celsius is not None:
+                kw["celsius"] = float(celsius)
+            if _fc.bio.reversal_source != "mechanism":
+                kw["reversal_source"] = _fc.bio.reversal_source
+            out.append((HhGenerated, kw))
         else:
             cls = registry.get(mech_name)
             if cls is None:  # pragma: no cover - insert() rejects unknowns
@@ -1624,6 +1633,18 @@ def _build_multi_mech_class_list(
             kwargs = _filter_to_init_kwargs(cls, candidates)
             out.append((cls, kwargs))
     return out
+
+
+def _warn_ignored_hh_params(sections: list) -> None:
+    """Uniform-membrane runs instantiate hh with hh.mod's defaults."""
+    defaults = {"gnabar": 0.12, "gkbar": 0.036, "gl": 0.0003, "el": -54.3,
+                "ena": 50.0, "ek": -77.0}
+    custom = sorted({k for s in sections for k, v in s._hh.items()
+                     if abs(v - defaults[k]) > 1e-9})
+    if custom:
+        import warnings
+        warnings.warn(f"hh parameters {custom} are ignored when every section has only "
+                      "hh; the FEM uses hh.mod's defaults.", stacklevel=3)
 
 
 def _filter_to_init_kwargs(cls: type, candidates: dict) -> dict:

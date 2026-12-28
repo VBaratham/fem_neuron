@@ -482,6 +482,9 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         dxi = self.dx(self.intra_tags)
         dxe = self.dx(self.extra_tag)
         dS  = self.dS(self.gamma_tags)
+        # fem_neuron patch: per-tag membrane area factor (not applied to
+        # IClamp densities: those carry a total current).
+        area_k = self._membrane_area_scale_for
             
         # Trial and test functions
         u, v = ufl.TrialFunctions(self.W), ufl.TestFunctions(self.W) # Trial and test functions of the mixed space
@@ -643,8 +646,8 @@ class ProblemKNPEMI(MixedDimensionalProblem):
             # (e.g. M&S myelinated axon vs unmyelinated soma).
             for gamma_tag in self.gamma_tags:
                 C_M_tag = self._C_M_for(gamma_tag)
-                a += i_sign * (alpha_i(i_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vki(i_res)) * dS(gamma_tag)
-                a += e_sign * (alpha_e(e_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vke(e_res)) * dS(gamma_tag)
+                a += i_sign * (alpha_i(i_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vki(i_res)) * area_k(gamma_tag) * dS(gamma_tag)
+                a += e_sign * (alpha_e(e_res) * C_M_tag / (F*z)) * inner(phi_i(i_res) - phi_e(e_res), vke(e_res)) * area_k(gamma_tag) * dS(gamma_tag)
                 if self.use_implicit_g_LHS:
                     # Linearized-implicit V-gated channel conductance:
                     # the explicit `g_imp*phi_m_prev` part of I_ch_k
@@ -657,13 +660,13 @@ class ProblemKNPEMI(MixedDimensionalProblem):
                     # form where g_imp just augments the C_M
                     # coefficient on the explicit-V side.
                     g_imp = ion['g_implicit'][gamma_tag]
-                    a += i_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vki(i_res) * dS(gamma_tag)
-                    a += e_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vke(e_res) * dS(gamma_tag)
-                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_i(i_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
-                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_e(e_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
+                    a += i_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vki(i_res) * area_k(gamma_tag) * dS(gamma_tag)
+                    a += e_sign * (1/(F*z)) * dt * g_imp * (phi_i(i_res) - phi_e(e_res)) * vke(e_res) * area_k(gamma_tag) * dS(gamma_tag)
+                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_i(i_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vki(i_res) * area_k(gamma_tag) * dS(gamma_tag))
+                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - (alpha_e(e_res)*C_M_tag + dt*g_imp)*self.phi_m_prev) * vke(e_res) * area_k(gamma_tag) * dS(gamma_tag))
                 else:
-                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M_tag*self.phi_m_prev) * vki(i_res) * dS(gamma_tag))
-                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M_tag*self.phi_m_prev) * vke(e_res) * dS(gamma_tag))
+                    L -= i_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_i(i_res)*C_M_tag*self.phi_m_prev) * vki(i_res) * area_k(gamma_tag) * dS(gamma_tag))
+                    L -= e_sign * (1/(F*z) * (dt*I_ch_k[gamma_tag] - alpha_e(e_res)*C_M_tag*self.phi_m_prev) * vke(e_res) * area_k(gamma_tag) * dS(gamma_tag))
 
             # Source terms
             L += dt * inner(ion['f_i'], vki) * dxi
@@ -703,8 +706,8 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # Splitting per-tag so `_C_M_for(tag)` resolves per-section.
         for gamma_tag in self.gamma_tags:
             C_M_tag = self._C_M_for(gamma_tag)
-            a += i_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS(gamma_tag)
-            a += e_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS(gamma_tag)
+            a += i_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * area_k(gamma_tag) * dS(gamma_tag)
+            a += e_sign * C_M_tag/F * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * area_k(gamma_tag) * dS(gamma_tag)
             if self.use_implicit_g_LHS:
                 # Linearized-implicit total V-gated conductance for the
                 # phi (charge-balance) equation. Same algebra as the
@@ -713,13 +716,13 @@ class ProblemKNPEMI(MixedDimensionalProblem):
                 # `dt*I_ch - (C_M + dt*g_imp_T)*phi_m_prev` plus
                 # `+dt*g_imp_T*V_{n+1}` on LHS.
                 g_imp_T = g_implicit_total[gamma_tag]
-                a += i_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * dS(gamma_tag)
-                a += e_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * dS(gamma_tag)
-                L -= i_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
-                L -= e_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
+                a += i_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_i(i_res) * area_k(gamma_tag) * dS(gamma_tag)
+                a += e_sign/F * dt * g_imp_T * (phi_i(i_res) - phi_e(e_res)) * vphi_e(e_res) * area_k(gamma_tag) * dS(gamma_tag)
+                L -= i_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_i(i_res) * area_k(gamma_tag) * dS(gamma_tag)
+                L -= e_sign/F * (dt*I_ch[gamma_tag] - (C_M_tag + dt*g_imp_T)*self.phi_m_prev) * vphi_e(e_res) * area_k(gamma_tag) * dS(gamma_tag)
             else:
-                L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_i(i_res) * dS(gamma_tag)
-                L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_e(e_res) * dS(gamma_tag)
+                L -= i_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_i(i_res) * area_k(gamma_tag) * dS(gamma_tag)
+                L -= e_sign/F * (dt*I_ch[gamma_tag] - C_M_tag*self.phi_m_prev) * vphi_e(e_res) * area_k(gamma_tag) * dS(gamma_tag)
 
         # fem_neuron patch: bulk current-density source terms (A/m^3) for
         # ICS/ECS volumes. Parallels the MMS f_phi_i/f_phi_e but available
@@ -772,6 +775,9 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         dxi = self.dx(self.intra_tags)
         dxe = self.dx(self.extra_tag)
         dS  = self.dS(self.gamma_tags)
+        # fem_neuron patch: per-tag membrane area factor (not applied to
+        # IClamp densities: those carry a total current).
+        area_k = self._membrane_area_scale_for
         
         # Trial and test functions
         u, v = ufl.TrialFunctions(self.W), ufl.TestFunctions(self.W) # Trial and test functions of the mixed space
@@ -835,8 +841,8 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # Per-tag preconditioner trace, parallels the bilinear form above.
         for gamma_tag in self.gamma_tags:
             C_M_tag = self._C_M_for(gamma_tag)
-            P -= (C_M_tag/F) * inner(phi_i(i_res), vphi_i(i_res)) * dS(gamma_tag)
-            P -= (C_M_tag/F) * inner(phi_e(e_res), vphi_e(e_res)) * dS(gamma_tag)
+            P -= (C_M_tag/F) * inner(phi_i(i_res), vphi_i(i_res)) * area_k(gamma_tag) * dS(gamma_tag)
+            P -= (C_M_tag/F) * inner(phi_e(e_res), vphi_e(e_res)) * area_k(gamma_tag) * dS(gamma_tag)
 
         # Create block preconditioner matrix
         P = ufl.extract_blocks(P)
@@ -1019,6 +1025,7 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         # The variational form integrates `C_M_by_tag[tag] * ... * dS(tag)`
         # per gamma_tag instead of `C_M * ... * dS(all tags)`.
         self.C_M_by_tag: dict = {}  # filled in by set_C_M_per_tag
+        self.membrane_area_scale: dict = {}  # filled in by set_membrane_area_scale
         self.T   = Constant(self.mesh, dfx.default_scalar_type(self.T_value))   # Temperature [K]
         self.F   = Constant(self.mesh, dfx.default_scalar_type(self.F_value)) # Faraday's constant [C/mol]
         self.R   = Constant(self.mesh, dfx.default_scalar_type(self.R_value)) # Gas constant [J/(K*mol)]
@@ -1128,6 +1135,24 @@ class ProblemKNPEMI(MixedDimensionalProblem):
         falling back to the global `self.C_M` if no per-tag override
         is registered."""
         return self.C_M_by_tag.get(int(gamma_tag), self.C_M)
+
+    def set_membrane_area_scale(self, by_tag: dict) -> None:
+        """fem_neuron patch: scale a section's membrane integrals.
+
+        `by_tag` maps gamma_tag → factor multiplying every capacitive and
+        channel term integrated over `dS(tag)`, i.e. the membrane acts as
+        if its area were `factor` times the meshed one. Call BEFORE
+        `setup_variational_form()`.
+        """
+        self.membrane_area_scale = {
+            int(tag): Constant(self.mesh, dfx.default_scalar_type(float(value)))
+            for tag, value in by_tag.items()
+        }
+
+    def _membrane_area_scale_for(self, gamma_tag):
+        """fem_neuron patch: area factor for `gamma_tag`; 1 (which UFL
+        drops from the form) when unscaled."""
+        return self.membrane_area_scale.get(int(gamma_tag), 1)
 
     def set_iclamp_neumann_by_tag(self, by_tag: dict) -> None:
         """fem_neuron patch: register IClamp current density at membrane facets.

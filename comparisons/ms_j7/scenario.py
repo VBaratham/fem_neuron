@@ -43,7 +43,11 @@ FEM_CONFIG = {
     },
     # σ=0.53 matches NEURON's Ra=150 Ω·cm cable gradient on the
     # two-section pas-only calibration.
-    "bio": {"axial_conductivity_scale": 0.53},
+    # The mesh counts the soma's end caps; NEURON doesn't.
+    "bio": {
+        "axial_conductivity_scale": 0.53,
+        "match_membrane_area": os.environ.get("FEM_MATCH_AREA", "soma"),
+    },
     "mesh": {
         # cylinder_cone hits "Impossible to mesh periodic surface" on j7;
         # polygonal prisms + endpoint-simplified polylines keep gmsh happy.
@@ -93,9 +97,9 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
     # too) places it; without it NEURON's line-source V_e put every axon
     # section at the origin. It starts the hillock at the soma center, so
     # a 3D mesh buries all 10 µm of it.
-    # FEM_AXON_SHIFT_UM=11.3 slides the whole axon out along its axis (+y)
-    # to the soma surface, for both backends. Off by default.
-    shift = float(os.environ.get("FEM_AXON_SHIFT_UM", "0"))
+    # So slide the whole axon out along its axis (+y) to the soma surface,
+    # for both backends. FEM_AXON_SHIFT_UM=0 turns this off.
+    shift = float(os.environ.get("FEM_AXON_SHIFT_UM", "11.3"))
     lines.append("define_shape()")
     if shift:
         lines += [

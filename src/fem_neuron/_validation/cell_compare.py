@@ -52,6 +52,9 @@ class CellScenario:
     # With per-section tags, a sample snaps only to its own section's
     # membrane.
     sample_section_indices: tuple = ()
+    # Indices of sections whose membrane is scaled to NEURON's lateral
+    # area (config.bio.match_membrane_area).
+    area_matched_sections: tuple = ()
 
     # V_e probes in the bulk ECS (3D positions in µm). Snapped to the
     # nearest ECS-only DOF (excluding membrane DOFs, whose phi_e is the
@@ -645,6 +648,27 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
             for i, cm in enumerate(scenario.per_section_cm_uF_cm2)
         }
         problem.set_C_M_per_tag(cm_by_tag)
+
+    if scenario.area_matched_sections and not scenario.per_section_mechanisms:
+        import warnings
+        warnings.warn("bio.match_membrane_area has no effect: every section has the "
+                      "same single mechanism, so the membrane isn't tagged per section.")
+    elif scenario.area_matched_sections:
+        from fem_neuron.mechanisms.iclamp_neumann import membrane_area_for_tag
+        from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
+        scale = {}
+        for i in scenario.area_matched_sections:
+            sec, tag = scenario.sections[i], TAG_MEMBRANE_BASE + i
+            seg_len = np.linalg.norm(np.diff(sec.points_um, axis=0), axis=1)
+            d = sec.diameters_um
+            target = float(np.sum(np.pi * 0.5 * (d[:-1] + d[1:]) * seg_len))
+            meshed = membrane_area_for_tag(problem, tag) * 1e12
+            if meshed > 0:
+                scale[tag] = target / meshed
+                if problem.mesh.comm.rank == 0:
+                    print(f"[fem_neuron] membrane of tag {tag}: meshed {meshed:.0f} µm², "
+                          f"scaled ×{scale[tag]:.3f} to {target:.0f} µm²", flush=True)
+        problem.set_membrane_area_scale(scale)
 
     problem.use_implicit_g_LHS = bool(_fem_config.solver.cn_implicit_g)
     problem.setup_variational_form()
