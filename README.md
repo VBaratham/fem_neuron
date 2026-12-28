@@ -44,7 +44,9 @@ geometries, and as of December 2026 a realistic pt3d-reconstructed cell
 densities) fires an action potential that tracks NEURON's. Larger
 BBP-style cells (Hay et al. 2011 L5 pyramidal) are the current frontier.
 Side-by-side plots for every scenario are in
-[`docs/comparisons.md`](docs/comparisons.md).
+[`docs/comparisons.md`](docs/comparisons.md):
+
+![NEURON vs fem_neuron summary](docs/figs/comparison_summary.png)
 
 ### Works
 
@@ -56,7 +58,8 @@ Side-by-side plots for every scenario are in
 | FEM-direct V_e validation | LSA on FEM i_mem and LSA on NEURON i_mem agree within 5–7% across r=6 µm to 900 µm |
 | Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
 | Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
-| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: AP at the initial segment peaks at +57 mV (NEURON +57 mV) ~0.1 ms after NEURON; Na/K gates and [Ca]_i follow NEURON's trajectories |
+| M&S channels on a cylinder | Paper iseg densities (gNa = 3 S/cm²): AP peak and AHP match NEURON to 0.1 mV |
+| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: initial-segment AP peaks at +58 mV (NEURON +57 mV), 0.07 ms after NEURON; Na/K gates and [Ca]_i follow NEURON's trajectories. The soma overshoots NEURON's (+55 vs +38 mV) |
 | NMODL → Python codegen | `fem_nrnivmodl` translates HH, M&S 1996 and all 13 Hay 2011 / BBP-style `.mod` files (Q10 `tadj` factors, Ca currents, NONSPECIFIC currents such as Ih, ion-concentration STATEs such as CaDynamics_E2) |
 
 ### Open problems

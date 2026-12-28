@@ -22,14 +22,18 @@ the two traces is the headline regression metric. All plots on this
 page were regenerated on 2026-12-28 after the per-section codegen fix
 (see the README's "Note on older results").
 
+All scenarios at a glance (`python comparisons/summary.py`):
+
+![NEURON vs fem_neuron summary](figs/comparison_summary.png)
+
 | Scenario | Geometry | V_m agreement |
 |---|---|---|
 | `passive_cylinder` | 1000 × 10 µm passive cable | shape and τ match; steady state +5 mV (IClamp focality, below) |
 | `two_section` | fat soma + thin axon, passive | axon V_m within ~1.3 mV after 4 ms |
 | `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
-| `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | see plot |
-| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57 mV, ~0.1 ms after NEURON |
+| `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +58 vs +57 mV, 0.07 ms after NEURON; soma peak +55 vs +38 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | run pending |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
 
@@ -88,6 +92,11 @@ M&S channels without j7's morphology.
 
 ![ms_iseg_cylinder overlay](../comparisons/ms_iseg_cylinder/overlay.png)
 
+With NEURON's default reversals on both sides (`bio.reversal_source =
+"nmodl_assigned"`), the AP matches to 0.1 mV. The same scenario with
+cgx's Nernst reversals peaks 13 mV higher with an 11 mV deeper AHP — the
+reversal choice, not the channels, was the difference.
+
 ## ms_j7_diag
 
 Mainen & Sejnowski 1996 layer-4 spiny stellate (cell `j7`, 87 sections
@@ -102,6 +111,17 @@ once to fetch ModelDB 2488 and compile the mechanisms.
 initial segment and [Ca]_i, NEURON vs FEM:
 
 ![ms_j7_diag variable-by-variable](../comparisons/ms_j7_diag/diag_compare.png)
+
+Open item: the FEM soma tracks the initial segment more closely than
+NEURON's does (soma peak +55 vs +38 mV, AHP −69 vs −53 mV).
+
+**LHS reuse.** Reassembling (and refactoring) the matrix every step is
+most of the cost. A fixed stride diverges at AP onset; reassembling
+whenever V_m moves > 1 mV (`solver.reassemble_lhs_dv_mV`) matches
+per-step reassembly to 0.18 mV with 114 of 200 assemblies
+(`stride_compare.py`):
+
+![LHS reuse policies](../comparisons/ms_j7_diag/stride_compare.png)
 
 ## ms_j7
 

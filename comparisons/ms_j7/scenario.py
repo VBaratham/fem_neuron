@@ -32,7 +32,14 @@ PROBES_UM = tuple((float(r), 0.0, 0.0) for r in np.geomspace(20.0, 250.0, 12))
 WORKING_DIR = CELLS_DIR
 
 FEM_CONFIG = {
-    "solver": {"direct_solver": True},
+    # Reuse the LHS (and its MUMPS factorization) while the membrane is
+    # quiet; reassemble whenever V_m moves > 1 mV. On the 1 nA diagnostic
+    # this matched per-step reassembly to 0.18 mV with 114/200 assemblies.
+    "solver": {
+        "direct_solver": True,
+        "reassemble_lhs_every": 1000,
+        "reassemble_lhs_dv_mV": 1.0,
+    },
     # σ=0.53 matches NEURON's Ra=150 Ω·cm cable gradient on the
     # two-section pas-only calibration.
     "bio": {"axial_conductivity_scale": 0.53},
