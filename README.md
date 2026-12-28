@@ -59,7 +59,7 @@ Side-by-side plots for every scenario are in
 | Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
 | Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
 | M&S channels on a cylinder | Paper iseg densities (gNa = 3 S/cm²): AP peak and AHP match NEURON to 0.1 mV |
-| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step, axon placed at the soma surface, soma membrane matched to NEURON's: initial-segment AP peaks at +60 mV (NEURON +57 mV), 0.30 ms late; soma peaks at +33 mV (NEURON +38 mV). See `docs/comparisons.md` for what remains |
+| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step, axon placed at the soma surface, soma membrane matched to NEURON's: initial-segment AP peaks at +60 mV (NEURON +57 mV), 0.30 ms late; soma peaks at +33 mV (NEURON +38 mV). Paper fig1b protocol (0.07 nA): one AP in both, FEM's 3.0 ms early (as NEURON's is with 6% more current). See `docs/comparisons.md` for what remains |
 | NMODL → Python codegen | `fem_nrnivmodl` translates HH, M&S 1996 and all 13 Hay 2011 / BBP-style `.mod` files (Q10 `tadj` factors, Ca currents, NONSPECIFIC currents such as Ih, ion-concentration STATEs such as CaDynamics_E2) |
 
 ### Open problems

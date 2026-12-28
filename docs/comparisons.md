@@ -36,7 +36,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | axon at the soma surface, soma area matched: iseg AP +60 vs +57 mV, 0.30 ms late; soma peak +33 vs +38 mV |
-| `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | run pending |
+| `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
 
 > **IClamp note:** the FEM IClamp delivers current as a localised
@@ -159,9 +159,24 @@ per-step reassembly to 0.18 mV with 114 of 200 assemblies
 ## ms_j7
 
 The paper's fig1b protocol on the same cell: 0.07 nA at the soma from
-t = 5 ms. NEURON fires its first AP at t ≈ 29 ms.
+t = 5 ms, same geometry and soma-area settings as above.
 
-*Run pending.*
+![j7 fig1b protocol](../comparisons/ms_j7/fig1b_compare.png)
+
+| Run | iseg peak | soma peak | iseg fastest fall |
+|---|---|---|---|
+| NEURON, 0.070 nA | +54.8 mV @ 39.23 ms | +33.8 mV | −226 mV/ms |
+| NEURON, 0.074 nA | +54.9 mV @ 36.25 ms | +34.0 mV | −227 mV/ms |
+| FEM, 0.070 nA | +55.5 mV @ 36.25 ms | +28.3 mV | −175 mV/ms |
+
+The slow ramp to threshold makes spike time very sensitive to drive: 6%
+more current moves NEURON's spike by the same 3 ms. NEURON's own time-step
+error is small here (0.15 ms between dt = 25 and 5 µs).
+
+Open items: the FEM soma peak is 5.5 mV low, the initial segment's AHP
+stops near −66 mV instead of −74 mV, and V_e around the spike is 1.8× the
+line-source value at 20 µm (2.1× at 100 µm). `fig1b_compare.py` makes the
+figure; the NEURON traces for it run to 45 ms.
 
 ## hay2011
 
