@@ -53,7 +53,10 @@ def write_python(spec: MechSpec, source_path: str | Path, out_path: str | Path) 
     """Convenience: render and write to disk. Returns the written Path."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(emit_python(spec, source_path))
+    src = emit_python(spec, source_path)
+    # Fail here, not later as a silently unregistered mechanism.
+    compile(src, str(out_path), "exec")
+    out_path.write_text(src)
     return out_path
 
 
@@ -155,6 +158,7 @@ def _emit_procedure(proc: Procedure, spec: MechSpec | None = None) -> str:
     # declared LOCAL or assigned. They become extra explicit args; the
     # caller passes them from instance state.
     declared = locals_set | assigned | rewrite_assigned | set(proc.args)
+    declared -= _read_before_assigned(body_lines, (assigned | rewrite_assigned) - locals_set - set(proc.args))
     free_vars = _free_variables(body_lines, declared=declared)
     full_args = proc.args + sorted(free_vars)
     args = ", ".join(full_args)
@@ -1035,6 +1039,7 @@ def _proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
     )
     rewrite_assigned = _assigned_from_lines(body_lines)
     declared = locals_set | assigned | rewrite_assigned | set(proc.args)
+    declared -= _read_before_assigned(body_lines, (assigned | rewrite_assigned) - locals_set - set(proc.args))
     return sorted(_free_variables(body_lines, declared=declared))
 
 
@@ -1055,6 +1060,7 @@ def _raw_proc_extra_args(spec: MechSpec, proc_name: str) -> list[str]:
     assigned = _collect_assigned_names(proc.body_ast)
     body_lines = translate_block(proc.body_ast)
     declared = locals_set | assigned | set(proc.args)
+    declared -= _read_before_assigned(body_lines, assigned - locals_set - set(proc.args))
     return sorted(_free_variables(body_lines, declared=declared))
 
 
@@ -1176,6 +1182,26 @@ def _free_variables(body_lines: list[str], *, declared: set[str]) -> set[str]:
         for m in _re.finditer(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", ln):
             callable_names.add(m.group(1))
     return seen - callable_names
+
+
+def _read_before_assigned(body_lines: list[str], names: set[str]) -> set[str]:
+    """Names from `names` that the body reads before it first assigns them.
+
+    A PROCEDURE that updates an outer variable in place (Hay's Ca_HVA:
+    ``if (v == -27) { v = v + 0.0001 }``) needs it passed in as well as
+    returned; otherwise the generated helper reads an unbound local.
+    """
+    done: set[str] = set()
+    out: set[str] = set()
+    for ln in body_lines:
+        m = _re.match(r"^\s*(\w+)\s*=(?!=)(.*)$", ln)
+        rhs = m.group(2) if m else ln
+        for tok in _re.findall(r"\b[A-Za-z_][A-Za-z_0-9]*\b", rhs):
+            if tok in names and tok not in done:
+                out.add(tok)
+        if m:
+            done.add(m.group(1))
+    return out
 
 
 def _assignment_target(line: str) -> str | None:

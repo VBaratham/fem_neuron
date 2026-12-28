@@ -1175,6 +1175,9 @@ class _HFacade:
         # mesher accept multi-component ICS (axial conduction is
         # under-counted across the gap, but the cell still meshes).
         bridge_threshold = _fem_config.mesh.disconnected_ics_max_bridge_um
+        # Child section each bridge belongs to; the bridge's membrane gets
+        # that section's mechanisms and cm.
+        bridged_children: list = []
         if bridge_threshold > 0:
             n_bridged = 0
             for s in kept_sections:
@@ -1197,6 +1200,7 @@ class _HFacade:
                     points_um=np.stack([target_xyz, head_self]),
                     diameters_um=np.array([d_bridge, d_bridge]),
                 ))
+                bridged_children.append(s)
                 n_bridged += 1
             if n_bridged:
                 print(
@@ -1236,18 +1240,32 @@ class _HFacade:
         # Vector(_ref_v) → 3D positions
         v_refs = [v._target for v in self._vectors if isinstance(v._target, _RefV)]
         sample_xyz = []
+        sample_sections = []
         for r in v_refs:
             sec = next(s for s in self._sections if id(s) == r.section_id)
-            sample_xyz.append(_section_x_to_3d(sec, r.x))
+            if id(sec) in meshed_pts:
+                # Read on the section's own membrane, along its polyline as
+                # meshed; nearest-membrane-anywhere put j7's soma(0.5) on
+                # the hillock and Hay's 6.5 µm off.
+                sample_xyz.append(_polyline_point(meshed_pts[id(sec)], r.x))
+                sample_sections.append(kept_sections.index(sec))
+            else:
+                sample_xyz.append(_section_x_to_3d(sec, r.x))
+                sample_sections.append(None)
 
         Rm_ohm_cm2 = 1.0 / ref._pas_g if ref._pas_g > 0 else float("inf")
         # Per-section cm in µF/cm². Aligned with kept_sections so the
         # downstream gamma_tag mapping (TAG_MEMBRANE_BASE + i) picks up
         # the right value per section. Empty when all sections share
         # ref.cm (cgx falls back to its single C_M Constant).
+        tagged_sections = list(kept_sections) + bridged_children
+        if per_section_mechanisms:
+            per_section_mechanisms = per_section_mechanisms + tuple(
+                per_section_mechanisms[kept_sections.index(c)] for c in bridged_children
+            )
         per_section_cm: tuple[float, ...] = ()
-        if any(abs(s.cm - ref.cm) > 1e-9 for s in kept_sections):
-            per_section_cm = tuple(float(s.cm) for s in kept_sections)
+        if any(abs(s.cm - ref.cm) > 1e-9 for s in tagged_sections):
+            per_section_cm = tuple(float(s.cm) for s in tagged_sections)
         # Uniform-across-sections ion reversals (mV) from HOC's ASSIGNED
         # ena/ek/eca. Per-section heterogeneity isn't supported by the
         # current scalar plumbing — fall back to None when sections
@@ -1306,6 +1324,7 @@ class _HFacade:
             ),
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
+            sample_section_indices=tuple(sample_sections),
             probe_positions_um=tuple(self._v_e_probes_um),
             ena_mV=ena_mV,
             ek_mV=ek_mV,

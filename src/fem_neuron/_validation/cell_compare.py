@@ -48,6 +48,10 @@ class CellScenario:
     # V_m sampling: 3D positions to record V_m at (each must be on or
     # near a membrane facet — we snap to the nearest membrane DOF).
     sample_positions_um: tuple[tuple[float, float, float], ...] = ()
+    # Index into `sections` of each sample's section (None = unknown).
+    # With per-section tags, a sample snaps only to its own section's
+    # membrane.
+    sample_section_indices: tuple = ()
 
     # V_e probes in the bulk ECS (3D positions in µm). Snapped to the
     # nearest ECS-only DOF (excluding membrane DOFs, whose phi_e is the
@@ -574,10 +578,24 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
     if scenario.per_section_mechanisms:
         # Per-section dispatch — one IonicModel instance per (section,
         # mech), scoped to the section's gamma_tag.
+        from CGx.utils.misc import flatten_list
         from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
+        # A section the global fuse swallowed whole (a short bridge, a
+        # stub inside its parent) has no membrane facets; drop its tag.
+        local = set(np.unique(problem.boundaries.values).tolist())
+        present = set().union(*problem.mesh.comm.allgather(local))
+        missing = [t for t in flatten_list([problem.gamma_tags]) if t not in present]
+        if missing:
+            problem.gamma_tags = tuple(
+                t for t in flatten_list([problem.gamma_tags]) if t in present)
+            if problem.mesh.comm.rank == 0:
+                print(f"[fem_neuron] {len(missing)} sections have no membrane "
+                      f"facets after meshing (tags {missing}); skipped", flush=True)
         models = []
         for sec_idx, mech_specs in enumerate(scenario.per_section_mechanisms):
             tag = TAG_MEMBRANE_BASE + sec_idx
+            if tag not in present:
+                continue
             for cls, kwargs in mech_specs:
                 kwargs = {**kwargs, "tags": (tag,)}
                 models.append(cls(problem, **kwargs))
@@ -647,8 +665,18 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
     # Snap V_m sample positions to nearest membrane DOFs (MPI-aware).
     if scenario.sample_positions_um:
         sample_xyz = np.asarray(scenario.sample_positions_um, dtype=np.float64)
+        target_tags = None
+        if use_per_section_tags and scenario.sample_section_indices:
+            from CGx.utils.misc import flatten_list
+            from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE as _TMB
+            live = set(flatten_list([problem.gamma_tags]))
+            target_tags = [
+                _TMB + i if i is not None and _TMB + i in live else None
+                for i in scenario.sample_section_indices
+            ]
         sample_dofs, snapped_um, sample_owns_mask = _locate_membrane_dofs_at_3d_points(
             problem.phi_m_prev.function_space, problem, sample_xyz,
+            target_gamma_tags=target_tags,
         )
         # DEBUG: log the snap so we can verify each sample position
         # actually maps to a distinct membrane DOF.

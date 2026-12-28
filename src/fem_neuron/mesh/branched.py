@@ -236,6 +236,136 @@ def _repair_disconnected_joints(
     return solids
 
 
+def _tet_quality(x: np.ndarray) -> np.ndarray:
+    """Mean-ratio quality of tets ``x`` (n, 4, 3): 1 for a regular tet,
+    0 for a flat one."""
+    e = np.stack([x[:, j] - x[:, i] for i, j in
+                  ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))], axis=1)
+    vol = np.abs(np.einsum("ij,ij->i", e[:, 0], np.cross(e[:, 1], e[:, 2]))) / 6.0
+    return 12.0 * (3.0 * vol) ** (2.0 / 3.0) / np.einsum("ijk,ijk->i", e, e)
+
+
+def _signed_vol(a, b, c, d) -> float:
+    return float(np.dot(b - a, np.cross(c - a, d - a))) / 6.0
+
+
+def _remove_slivers(gmsh, q_min: float = 1e-3, max_passes: int = 5) -> tuple[int, int]:
+    """Lift near-flat tets in the current gmsh model by nudging one node.
+
+    HXT can leave zero-volume tets whose four nodes all sit on the
+    boundary: on a flat side face of a polygonal prism, or across a
+    section thinner than h_membrane (no interior nodes). No smoother or
+    local flip fixes these — every retriangulation of co-planar nodes is
+    flat too — and they make the KNP-EMI system singular (j7 went NaN at
+    rest with SICN 1e-14).
+
+    For each tet below ``q_min`` (mean-ratio quality), try moving each of
+    its nodes off the tet's best-fit plane by 1e-3…3e-2 of its longest
+    edge; keep the move that most raises the worst quality among that
+    node's tets, provided all of them stay positively oriented. Moves are
+    nanometres on micron-scale tets, so the surface shifts negligibly;
+    connectivity and tags are untouched. Returns (bad tets before, after).
+    """
+    ntags, coords, _ = gmsh.model.mesh.getNodes()
+    xyz = np.zeros((int(ntags.max()) + 1, 3))
+    xyz[ntags.astype(np.int64)] = coords.reshape(-1, 3)
+    tets = []
+    for _, ent in gmsh.model.getEntities(3):
+        types, _, nodes = gmsh.model.mesh.getElements(3, ent)
+        for t, nd in zip(types, nodes):
+            if t != 4:   # linear tets only
+                return 0, 0
+            tets.append(nd.astype(np.int64).reshape(-1, 4))
+    if not tets:
+        return 0, 0
+    tets = np.concatenate(tets)
+    q = _tet_quality(xyz[tets])
+    bad = np.where(q < q_min)[0]
+    n_before = len(bad)
+    if n_before == 0:
+        return 0, 0
+    x = xyz[tets]
+    vol = np.einsum("ij,ij->i", x[:, 1] - x[:, 0],
+                    np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0]))
+    sign = 1.0 if np.median(vol) > 0 else -1.0   # gmsh's orientation
+    order = np.argsort(tets.ravel(), kind="stable")
+    sorted_nodes = tets.ravel()[order]
+
+    def tets_of(n):
+        lo, hi = np.searchsorted(sorted_nodes, [n, n + 1])
+        return order[lo:hi] // 4
+
+    def score(ts):
+        xx = xyz[tets[ts]]
+        v = np.einsum("ij,ij->i", xx[:, 1] - xx[:, 0],
+                      np.cross(xx[:, 2] - xx[:, 0], xx[:, 3] - xx[:, 0]))
+        if np.any(sign * v <= 0):
+            return -1.0
+        return float(_tet_quality(xx).min())
+
+    moved = set()
+    for _ in range(max_passes):
+        bad = [b for b in bad if q[b] < q_min]
+        if not bad:
+            break
+        for b in sorted(bad, key=lambda k: q[k]):
+            if q[b] >= q_min:
+                continue
+            pts = xyz[tets[b]]
+            normal = np.linalg.svd(pts - pts.mean(axis=0))[2][-1]
+            L = max(np.linalg.norm(pts[i] - pts[j]) for i in range(4) for j in range(i))
+            best = (score(np.array([b])), None, None)
+            for n in tets[b]:
+                ts = tets_of(n)
+                base, x0 = score(ts), xyz[n].copy()
+                best_n = (base, None)
+                for f in (1e-3, 3e-3, 1e-2, 3e-2):
+                    for sgn in (1.0, -1.0):
+                        xyz[n] = x0 + sgn * f * L * normal
+                        sc = score(ts)
+                        if sc > best_n[0]:
+                            best_n = (sc, xyz[n].copy())
+                xyz[n] = x0
+                if best_n[1] is not None and best_n[0] > best[0]:
+                    best = (best_n[0], n, best_n[1])
+            if best[1] is not None:
+                n = best[1]
+                xyz[n] = best[2]
+                ts = tets_of(n)
+                q[ts] = _tet_quality(xyz[tets[ts]])
+                moved.add(int(n))
+    n_after = int((q < q_min).sum())
+    for n in moved:
+        gmsh.model.mesh.setNode(n, xyz[n].tolist(), [])
+    return n_before, n_after
+
+
+def _lift_slivers_in_file(msh_path: Path, cache_msh: Path | None) -> None:
+    """Run `_remove_slivers` on a written .msh (fresh or from the cache)
+    and save the result back to both, so cached meshes built before the
+    fix get repaired once."""
+    import shutil
+    if not gmsh.isInitialized():
+        gmsh.initialize()
+    gmsh.clear()
+    verbosity = gmsh.option.getNumber("General.Verbosity")
+    gmsh.option.setNumber("General.Verbosity", 1)
+    try:
+        gmsh.open(str(msh_path))
+        n_before, n_after = _remove_slivers(gmsh)
+        if n_before:
+            print(f"[branched mesh] near-flat tets (mean ratio < 1e-3): "
+                  f"{n_before} → {n_after}", flush=True)
+        if n_after < n_before:
+            gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
+            gmsh.write(str(msh_path))
+            if cache_msh is not None and cache_msh.is_file():
+                shutil.copyfile(msh_path, cache_msh)
+    finally:
+        gmsh.clear()
+        gmsh.option.setNumber("General.Verbosity", verbosity)
+
+
 def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     """Compute a deterministic cache key from the mesh-defining inputs.
 
@@ -325,6 +455,7 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
                     f"[branched mesh cache STORE] {msh_path} → {cache_msh}",
                     flush=True,
                 )
+        _lift_slivers_in_file(msh_path, cache_msh)
     comm.Barrier()
     mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
         str(msh_path), MPI.COMM_WORLD, gdim=3,

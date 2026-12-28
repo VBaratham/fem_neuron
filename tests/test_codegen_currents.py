@@ -125,3 +125,36 @@ def test_ion_state_is_seeded_and_published(tmp_path):
     assert p._cai.shape == p.phi_m_prev.x.array.shape
     np.testing.assert_allclose(p._cai[dofs], p._cabuf_cai.x.array[dofs])
     assert np.all(p._cai[dofs] < 1e-3)
+
+
+# Hay's Ca_HVA / SK_E2 nudge an outer variable (v) or a formal argument
+# (ca) inside the PROCEDURE before using it.
+INOUT_PROC = """
+NEURON {
+    SUFFIX inout
+    USEION ca READ cai
+    RANGE gbar
+}
+PARAMETER { gbar = 0.001 (S/cm2) }
+ASSIGNED { v (mV) mInf zInf }
+STATE { m }
+INITIAL { rates() m = mInf }
+DERIVATIVE states { rates() m' = (mInf - m)/1 }
+BREAKPOINT { SOLVE states METHOD cnexp }
+PROCEDURE rates() {
+    if (v == -27) { v = v + 0.0001 }
+    mInf = 1/(1 + exp(-(v + 27)/5))
+}
+PROCEDURE zrates(ca) {
+    if (ca < 1e-7) { ca = ca + 1e-07 }
+    zInf = 1/(1 + (0.00043/ca)^4.8)
+}
+"""
+
+
+def test_procedure_reading_then_assigning_outer_variable(tmp_path):
+    m = _load(tmp_path, INOUT_PROC, "inout")
+    out = m.rates(np.array([-27.0, -60.0]))
+    assert out["v"][0] == pytest.approx(-26.9999)
+    assert out["mInf"][1] == pytest.approx(1 / (1 + np.exp(33 / 5)))
+    assert m.zrates(np.array([0.0]))["zInf"][0] > 0

@@ -14,6 +14,7 @@ Run via ``python comparisons/runner.py hay2011``.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,8 @@ WORKING_DIR = CELLS_DIR
 PROBES_UM = tuple((float(r), 0.0, 0.0) for r in np.geomspace(20.0, 300.0, 12))
 
 STIM_DELAY_MS, STIM_DUR_MS, STIM_AMP_NA = 2.0, 5.0, 1.9
-TSTOP_MS = 12.0
+# FEM_TSTOP_MS shortens the run (e.g. a smoke test on the cached mesh).
+TSTOP_MS = float(os.environ.get("FEM_TSTOP_MS", "12.0"))
 APICAL_SITE = "apic[36]"
 
 META = {
