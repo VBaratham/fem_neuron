@@ -167,7 +167,8 @@ class MeshConfig(_OptionGroup):
         "simplify_pt3d_polyline": (
             "When True, each section's pt3d polyline is reduced to "
             "just first + last points before meshing — one prism "
-            "segment per section instead of N. Loses curvature detail "
+            "segment per section instead of N — with the end diameters "
+            "scaled to keep the section's membrane area. Loses curvature detail "
             "in curved dendrites but cuts segment count by ~10-20× on "
             "real reconstructions, enabling polygonal_prism on real "
             "cells (M&S j7) within practical wall clock. Use when "

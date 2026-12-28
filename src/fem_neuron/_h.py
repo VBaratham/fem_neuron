@@ -1153,8 +1153,17 @@ class _HFacade:
             if (diams <= 0).any() or len(diams) == 0:
                 diams = np.full(len(pts), float(s.diam))
             if simplify_pt3d and pts.shape[0] > 2:
+                # Scale the endpoint diameters so the chord frustum keeps the
+                # section's lateral membrane area. Endpoints alone shrank
+                # Hay cell1's contour-traced soma (diam 3.8 at both ends,
+                # 18 in the middle) from 1131 to ~280 µm².
+                seg_len = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+                area = float(np.sum(np.pi * 0.5 * (diams[:-1] + diams[1:]) * seg_len))
+                chord = float(np.linalg.norm(pts[-1] - pts[0]))
+                ends = np.array([diams[0], diams[-1]])
+                chord_area = np.pi * chord * 0.5 * float(ends.sum())
                 pts = np.stack([pts[0], pts[-1]])
-                diams = np.array([diams[0], diams[-1]])
+                diams = ends * (area / chord_area) if chord_area > 0 else ends
             meshed_pts[id(s)] = pts
             section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
