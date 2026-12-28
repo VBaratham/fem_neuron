@@ -1,12 +1,12 @@
 """Membrane tagging and axon placement on the M&S j7 diagnostic.
 
-Overlays NEURON with three FEM runs: membrane tagged by nearest
+Overlays NEURON with four FEM runs: membrane tagged by nearest
 centerline (``trace_fem.oldtags.npz``), by the surface it lies on
-(``trace_fem.tagfix.npz``), and the latter with the untraced axon slid
-11.3 µm out to the soma surface (``trace_fem.axonshift.npz``, run with
-FEM_AXON_SHIFT_UM=11.3). ``trace_neuron.somacaps.npz`` (optional) is
-NEURON with its soma membrane scaled to the FEM soma's area, end caps
-included; write it with ``--neuron-caps``.
+(``trace_fem.tagfix.npz``), the latter with the untraced axon slid
+11.3 µm out to the soma surface (``trace_fem.axonshift.npz``), and that
+with the soma membrane scaled to NEURON's area (``trace_fem.somaarea.npz``).
+``--neuron-caps`` writes ``trace_neuron.somacaps.npz``, the reverse test:
+NEURON with the FEM soma's area, end caps included (not plotted).
 
 Usage::
     python comparisons/ms_j7_diag/axon_shift_compare.py [--neuron-caps]
@@ -27,10 +27,10 @@ HERE = Path(__file__).resolve().parent
 SURFACE, INK, INK_MUTED, GRID = "#fcfcfb", "#1f1f1e", "#6b6a64", "#e4e3de"
 RUNS = [  # (file, label, color, dash)
     ("trace_neuron.tagfix.npz", "NEURON", "#2a78d6", "-"),
-    ("trace_neuron.somacaps.npz", "NEURON, soma area as in FEM", "#2a78d6", (0, (1, 1.5))),
     ("trace_fem.oldtags.npz", "FEM, old tagging", "#6250d6", (0, (4, 2))),
     ("trace_fem.tagfix.npz", "FEM, fixed tagging", "#1baf7a", "-"),
-    ("trace_fem.axonshift.npz", "FEM, fixed tagging + axon moved", "#eb6834", "-"),
+    ("trace_fem.axonshift.npz", "FEM, fixed tagging + axon moved", "#eb6834", (0, (4, 2))),
+    ("trace_fem.somaarea.npz", "FEM, + soma area matched", "#eb6834", "-"),
 ]
 SITES = [("v_mV", "initial segment"), ("v_hill_mV", "hillock"), ("v_soma_mV", "soma")]
 FEM_SOMA_UM2 = 1543.0   # meshed j7 soma surface, side + both end caps

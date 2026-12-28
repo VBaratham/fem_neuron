@@ -35,7 +35,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
-| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | with the axon moved to the soma surface: iseg AP +59 vs +57 mV, 0.43 ms late; soma peak +31 vs +38 mV |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | axon at the soma surface, soma area matched: iseg AP +60 vs +57 mV, 0.30 ms late; soma peak +33 vs +38 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | run pending |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
 
@@ -129,16 +129,24 @@ soma AP. `axon_shift_compare.py` shows what fixing it does:
 | FEM, old tagging | +56.2 mV @ 2.73 ms | +52.3 mV @ 2.83 ms | −62.5 mV |
 | FEM, fixed tagging | +54.4 mV @ 3.08 ms | +2.4 mV @ 3.48 ms | −27.1 mV |
 | FEM, fixed tagging, axon moved | +59.2 mV @ 2.83 ms | +30.9 mV @ 2.98 ms | −54.7 mV |
+| FEM, same, soma area matched | +59.6 mV @ 2.70 ms | +33.1 mV @ 2.85 ms | −50.2 mV |
 
 The axon has no traced points, and NEURON's `define_shape()` starts it at
 the soma's center, burying the whole hillock (no membrane, no Na
-channels). `FEM_AXON_SHIFT_UM=11.3` slides it out to the soma surface.
+channels). `ms_j7` now slides it 11.3 µm out to the soma surface on both
+backends (`FEM_AXON_SHIFT_UM=0` turns this off).
 
-Open items: the FEM soma has 1.98× NEURON's membrane because the mesh
-includes the cylinder's end caps; giving NEURON the same area accounts
-for about 0.13 of the 0.43 ms delay and 2 of the 7 mV soma shortfall.
-The rest is unexplained. Four of the six dendrite trunks also start
-13–15 µm inside the soma.
+The mesh also counts the soma cylinder's end caps, 1.98× NEURON's soma
+membrane. `bio.match_membrane_area="soma"` (on for `ms_j7`) scales the
+soma's capacitance and channels back to NEURON's area; it removes 0.13 ms
+of delay and 2 mV of soma shortfall, as the NEURON ×1.98 run predicted.
+
+Open items: the spike is still 0.30 ms late, the soma peak 5 mV low, and
+the initial segment repolarises more slowly (−174 vs −254 mV/ms), all
+unexplained. `define_shape()` also slides every traced dendrite tree so
+its trunk starts at the center of one soma end (the traced starts are
+6.5–17 µm apart), which runs four of the six trunks 13–15 µm through the
+soma.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
