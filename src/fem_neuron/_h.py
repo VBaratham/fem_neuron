@@ -983,6 +983,7 @@ class _HFacade:
 
         from fem_neuron._validation import CylinderScenario, run_fem
         n_axial_override = max(4, int(round(chain.L_total / 5.0)))
+        ecs_pad_um_override = max(10.0, 4.0 * 0.5 * chain.diam)
         scenario = CylinderScenario(
             L_um=chain.L_total,
             diam_um=chain.diam,
@@ -1000,6 +1001,7 @@ class _HFacade:
             direct_solver=False,
             mechanism=mechanism,
             n_axial_override=n_axial_override,
+            ecs_pad_um=ecs_pad_um_override,
         )
         with tempfile.TemporaryDirectory(prefix="fem_neuron_chain_") as tmp:
             result = run_fem(scenario, work_dir=Path(tmp))

@@ -100,6 +100,14 @@ def cylinder_to_xdmf(spec: CylinderMeshSpec, out_stem: Path) -> Path:
     in_cyl = (centroids[:, 0] ** 2 + centroids[:, 1] ** 2 <= R ** 2) & (
         np.abs(centroids[:, 2]) <= L_half
     )
+    if mesh.comm.allreduce(int(in_cyl.sum()), op=MPI.SUM) == 0:
+        raise ValueError(
+            f"Uniform cylinder mesh has no cells inside the cylinder "
+            f"(radius {R:.3g} µm, box half-width {Bx:.3g} µm, "
+            f"n_lateral={spec.n_lateral}): the lateral cell size is too coarse "
+            f"for the box. Reduce ecs_pad_um, raise n_lateral, or use the "
+            f"graded mesher."
+        )
     cell_marker = np.where(in_cyl, TAG_ICS, TAG_ECS).astype(np.int32)
     cell_tags = dolfinx.mesh.meshtags(
         mesh, tdim, np.arange(n_cells, dtype=np.int32), cell_marker

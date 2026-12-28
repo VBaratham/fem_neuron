@@ -39,6 +39,11 @@ def test_h_shim_produces_same_result_as_direct_runner(tmp_path):
         I_inj_nA=0.0,                  # relaxation only — quickest path
         n_lateral=10,
         direct_solver=False,           # iterative, faster
+        # Same mesh sizing the shim picks for a single section (see
+        # `_h.continuerun`): the config-default 200 µm pad leaves no
+        # cells inside a 5 µm-radius cylinder at n_lateral=10.
+        ecs_pad_um=max(10.0, 2.0 * diam_um),
+        n_axial_override=20,
     )
     direct_result = run_fem(sc, work_dir=tmp_path / "direct")
     v_m_direct_final_mV = float(direct_result.V_m_xt_V[0, -1] * 1e3)

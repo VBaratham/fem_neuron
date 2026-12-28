@@ -288,7 +288,12 @@ class SolverKNPEMI:
                 opts.setValue('ksp_monitor_true_residual', None)
 
         # Set the configured options
-        self.ksp.setFromOptions()      
+        self.ksp.setFromOptions()
+        # fem_neuron patch: the options above go into PETSc's process-global
+        # database, so an earlier iterative solve leaves
+        # `ksp_initial_guess_nonzero` set, which KSPPREONLY rejects.
+        if self.direct_solver:
+            self.ksp.setInitialGuessNonzero(False)
 
         # vectors to collect runtimes
         self.solve_time    = []
