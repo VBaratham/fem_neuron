@@ -58,10 +58,30 @@ def ion_write(p, name: str, idx, value) -> None:
     n = p.phi_m_prev.x.array.size
     cur = getattr(p, attr, None)
     if not (isinstance(cur, np.ndarray) and cur.shape == (n,)):
-        fill = float(cur) if cur is not None and np.ndim(cur) == 0 else 0.0
+        if cur is not None and np.ndim(cur) == 0:
+            fill = float(cur)
+        else:
+            fill = _NEURON_ION_DEFAULTS.get(name, 0.0)
         cur = np.full(n, fill)
         setattr(p, attr, cur)
     cur[idx] = value
+
+
+# NEURON's default ion concentrations (mM) and reversals (mV).
+_NEURON_ION_DEFAULTS = {
+    "nai": 10.0, "nao": 140.0, "ki": 54.4, "ko": 2.5, "cai": 5e-5, "cao": 2.0,
+    "ena": 50.0, "ek": -77.0, "eca": 132.4579341637009,
+}
+
+
+def ion_init_value(p, name: str) -> float:
+    """Scalar value of ion-shared ``name`` for evaluating an INITIAL block:
+    the problem's value if some mechanism or the HOC set it (mean over
+    DOFs if per-DOF), else NEURON's default."""
+    val = getattr(p, "_" + name, None)
+    if val is None:
+        return _NEURON_ION_DEFAULTS.get(name, 0.0)
+    return float(np.mean(val)) if np.ndim(val) else float(val)
 
 
 def as_scalar(name: str, value) -> float:

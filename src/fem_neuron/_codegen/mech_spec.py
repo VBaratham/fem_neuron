@@ -124,12 +124,22 @@ def extract_spec(ast_root) -> MechSpec:
             if n:
                 spec.states.append(n)
 
-    # PARAMETER (PARAM_BLOCK in this AST flavor).
+    # PARAMETER (PARAM_BLOCK in this AST flavor). Older mods (M&S, Hay,
+    # BBP) declare `v`, `celsius`, `ek`, `cai`, … here without a value
+    # just to give them units; those are system / ion-shared variables,
+    # not parameters.
+    ion_shared = {"v", "t", "dt", "celsius"}
+    for ion in spec.ions:
+        n = ion.name
+        ion_shared.update(ion.read, ion.write, {f"i{n}", f"e{n}", f"{n}i", f"{n}o"})
     for blk in look.lookup(ast_root, _ast.AstNodeType.PARAM_BLOCK):
         for d in blk.statements:
             kind = d.get_node_type_name()
             if kind == "ParamAssign":
-                spec.parameters.append(_parameter_from_ast(d))
+                param = _parameter_from_ast(d)
+                if param.default is None and param.name in ion_shared:
+                    continue
+                spec.parameters.append(param)
 
     # ASSIGNED — variables read/written but not parameters or states.
     for blk in look.lookup(ast_root, _ast.AstNodeType.ASSIGNED_BLOCK):

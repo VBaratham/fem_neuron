@@ -4,7 +4,7 @@ Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuro
 Suffix:    hh
 STATE:     m, h, n
 Ions:      na, k
-Generated: 2026-12-28 06:29:47 UTC
+Generated: 2026-12-28 08:17:06 UTC
 
 Re-generate with::
 
@@ -18,7 +18,7 @@ import numpy as np
 import ufl
 
 from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel
-from fem_neuron._codegen.runtime import as_scalar, ion_read, ion_write, owned_dofs
+from fem_neuron._codegen.runtime import as_scalar, ion_init_value, ion_read, ion_write, owned_dofs
 
 def vtrap(x, y):
     """Translated NMODL FUNCTION vtrap."""
@@ -94,6 +94,9 @@ class HhGenerated(IonicModel):
         if getattr(p, '_hh_n_lhs', None) is None:
             p._hh_n_lhs = dfx.fem.Function(p.V); p._hh_n_lhs.name = "hh_n_lhs"
 
+        m = 0.0
+        h = 0.0
+        n = 0.0
         # Translated INITIAL block (scalar-evaluated at v_init).
         v = float(p.phi_m_init.value) * 1000.0  # V -> mV
         celsius = self.celsius
@@ -123,28 +126,31 @@ class HhGenerated(IonicModel):
         name = ion['name']
         # cgx per-ion leak (zero out in problem config for exact NMODL semantics)
         g = ion['g_leak']
+        I = None
         if name == 'Na':
-            g = g + self._gnabar_si*p._hh_m*p._hh_m*p._hh_m*p._hh_h
             E = self._ena_si if self.reversal_source == 'nmodl_assigned' else ion['E']
-            return g * (p.phi_m_prev - E)
+            I = (g + self._gnabar_si*p._hh_m*p._hh_m*p._hh_m*p._hh_h) * (p.phi_m_prev - E)
         if name == 'K':
-            g = g + self._gkbar_si*p._hh_n*p._hh_n*p._hh_n*p._hh_n
             E = self._ek_si if self.reversal_source == 'nmodl_assigned' else ion['E']
-            return g * (p.phi_m_prev - E)
+            I = (g + self._gkbar_si*p._hh_n*p._hh_n*p._hh_n*p._hh_n) * (p.phi_m_prev - E)
         if name == self.nonspecific_carrier:
-            return g * (p.phi_m_prev - ion['E']) + self._gl_si * (p.phi_m_prev - self._el_si)
-        return self.zero
+            I = g * (p.phi_m_prev - ion['E']) if I is None else I
+            I = I + (self._gl_si) * (p.phi_m_prev - self._el_si)
+        return self.zero if I is None else I
 
     def _eval_g_for_ion(self, ion_idx):
         """V-gated conductance contribution to ion idx (UFL, S/m²)."""
         p = self.problem
         ion = p.ion_list[ion_idx]
         name = ion['name']
+        G = None
         if name == 'Na':
-            return self._gnabar_si*p._hh_m_lhs*p._hh_m_lhs*p._hh_m_lhs*p._hh_h_lhs
+            G = self._gnabar_si*p._hh_m_lhs*p._hh_m_lhs*p._hh_m_lhs*p._hh_h_lhs
         if name == 'K':
-            return self._gkbar_si*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs
-        return self.zero
+            G = self._gkbar_si*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs
+        if name == self.nonspecific_carrier:
+            G = (self._gl_si) + (self.zero if G is None else G)
+        return self.zero if G is None else G
 
     def sync_lhs_state(self):
         """Refresh the gate snapshot used by the implicit-conductance LHS term."""

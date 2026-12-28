@@ -86,7 +86,7 @@ def _emit_header(spec: MechSpec, source_path: str | Path) -> str:
         import ufl
 
         from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel
-        from fem_neuron._codegen.runtime import as_scalar, ion_read, ion_write, owned_dofs''')
+        from fem_neuron._codegen.runtime import as_scalar, ion_init_value, ion_read, ion_write, owned_dofs''')
 
 
 def _emit_helpers(spec: MechSpec) -> str:
@@ -184,7 +184,7 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
     eval_block = _emit_method_eval(spec)
     eval_g_block = _emit_method_eval_g(spec)
     update_block, update_factors = _emit_method_update_gating(spec)
-    unset = [f for f in _conductance_terms(spec)[1] if f not in init_factors | update_factors]
+    unset = [f for f in _current_terms(spec)[1] if f not in init_factors | update_factors]
     if unset:
         raise NotImplementedError(
             f"{spec.suffix}.mod: conductance factor(s) {unset} are not "
@@ -235,14 +235,12 @@ def _emit_init_signature(spec: MechSpec) -> str:
     for p in spec.parameters:
         default = p.default if p.default is not None else 0.0
         parts.append(f"{p.name}={default}")
-    reversal = _reversal_vars(spec)
-    for evar in reversal.values():
-        if evar not in declared_param_names:
-            default = _NEURON_DEFAULT_REVERSAL_MV.get(evar[1:])
-            parts.append(f"{evar}={default!r}" if default is not None else f"{evar}=float('nan')")
-    if reversal:
+    for evar, ion in _reversal_kwargs(spec).items():
+        default = _NEURON_DEFAULT_REVERSAL_MV.get(ion)
+        parts.append(f"{evar}={default!r}" if default is not None else f"{evar}=float('nan')")
+    if _has_native_reversal_choice(spec):
         parts.append(f'reversal_source="{_fc.codegen.reversal_source_default}"')
-    if spec.nonspecific_currents:
+    if _has_routed_currents(spec):
         parts.append('nonspecific_carrier="Cl"')
     if "celsius" not in declared_param_names:
         parts.append("celsius=6.3")
@@ -267,18 +265,16 @@ def _emit_init_body(spec: MechSpec) -> str:
             f"self._{p.name}_si = self.{p.name} * {si}  # {p.units or '<unitless>'} -> SI"
         )
     declared_param_names = {p.name for p in spec.parameters}
-    reversal = _reversal_vars(spec)
-    for evar in reversal.values():
-        if evar not in declared_param_names:
-            lines.append(f"self.{evar} = float({evar})  # mV")
-            lines.append(f"self._{evar}_si = self.{evar} * 0.001  # mV -> SI")
-    if reversal:
+    for evar in _reversal_kwargs(spec):
+        lines.append(f"self.{evar} = float({evar})  # mV")
+        lines.append(f"self._{evar}_si = self.{evar} * 0.001  # mV -> SI")
+    if _has_native_reversal_choice(spec):
         # 'nmodl_assigned': fixed e<ion> (NEURON-script semantics);
         # 'nernst': cgx's concentration-derived ion['E'].
         lines.append('if reversal_source not in ("nmodl_assigned", "nernst"):')
         lines.append("    raise ValueError(f\"reversal_source must be 'nmodl_assigned' or 'nernst'; got {reversal_source!r}\")")
         lines.append("self.reversal_source = reversal_source")
-    if spec.nonspecific_currents:
+    if _has_routed_currents(spec):
         lines.append("self.nonspecific_carrier = nonspecific_carrier")
     if "celsius" not in declared_param_names:
         lines.append("self.celsius = float(celsius)")
@@ -291,7 +287,7 @@ def _emit_init_body(spec: MechSpec) -> str:
     lines.append("self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms")
     # Scalar conductance factors (e.g. tadj); NaN until _init or
     # update_gating_variables computes them.
-    for f in _conductance_terms(spec)[1]:
+    for f in _current_terms(spec)[1]:
         lines.append(f"self._gfac_{f} = dfx.fem.Constant(problem.mesh, float('nan'))")
     return "\n".join(lines)
 
@@ -322,10 +318,16 @@ def _emit_method_init(spec: MechSpec) -> tuple[str, set[str]]:
             lines.append(f'            {fn} = dfx.fem.Function(p.V); {fn}.name = "{spec.suffix}_{s}{sfx}"')
 
     factors_set: set[str] = set()
+    ion_shared = _ion_shared_names(spec)
+    lines.append("")
+    # A STATE's value before INITIAL runs, as in NEURON: the ion's initial
+    # value for an ion STATE (e.g. cai), else 0.
+    for s in spec.states:
+        init = f"ion_init_value(p, '{s}')" if s in ion_shared else "0.0"
+        lines.append(f"        {s} = {init}")
     if spec.initial_body_ast is not None:
         # Run the INITIAL block as a scalar evaluation at v_init, then
         # broadcast to the per-DOF arrays.
-        lines.append("")
         lines.append("        # Translated INITIAL block (scalar-evaluated at v_init).")
         lines.append("        v = float(p.phi_m_init.value) * 1000.0  # V -> mV")
         # Bring every NMODL PARAMETER into local scope as `<name> =
@@ -343,15 +345,23 @@ def _emit_method_init(spec: MechSpec) -> tuple[str, set[str]]:
         init_lines: list[str] = []
         for line in translate_block(spec.initial_body_ast):
             init_lines.extend(_inline_initial_line(line, spec))
+        declared = (
+            declared_param_names | _assigned_from_lines(init_lines)
+            | set(spec.states) | {"v", "celsius", "rates_out"}
+        )
+        for name in sorted(_free_variables(init_lines, declared=declared) & ion_shared):
+            lines.append(f"        {name} = ion_init_value(p, '{name}')")
         lines.extend(init_lines)
-        # Broadcast to this instance's DOFs.
-        for s in spec.states:
-            lines.append(f"        p._{spec.suffix}_{s}.x.array[_ix] = float({s})")
         in_scope = _assigned_from_lines(init_lines) | declared_param_names | {"celsius"}
-        for f in _conductance_terms(spec)[1]:
+        for f in _current_terms(spec)[1]:
             if f in in_scope:
                 lines.append(f"        self._gfac_{f}.value = as_scalar('{f}', {f})")
                 factors_set.add(f)
+    # Broadcast to this instance's DOFs.
+    for s in spec.states:
+        lines.append(f"        p._{spec.suffix}_{s}.x.array[_ix] = float({s})")
+        if s in ion_shared:
+            lines.append(f"        ion_write(p, '{s}', self._dofs, float({s}))")
     lines.append("        self.sync_lhs_state()")
     return "\n".join(lines), factors_set
 
@@ -377,10 +387,12 @@ def _emit_method_sync_lhs(spec: MechSpec) -> str:
 def _emit_method_eval(spec: MechSpec) -> str:
     """`_eval(ion_idx)` — per-ion current contribution as UFL.
 
-    Routes voltage-gated currents through their declared ion (USEION na
-    WRITE ina → Na current = gnabar * <gating> * (phi_m - ENa)) and
-    NONSPECIFIC currents through ``self.nonspecific_carrier`` (default
-    Cl).
+    Na/K/Cl currents go to their own ion as ``g * (phi_m - E)``, with E
+    either the fixed e<ion> or cgx's Nernst ``ion['E']`` per
+    ``reversal_source``. Currents of ions cgx doesn't track (Ca, …) and
+    NONSPECIFIC currents are added to ``self.nonspecific_carrier``'s
+    current with their own fixed reversal: they carry charge across the
+    membrane but don't change any modeled concentration.
     """
     lines = [
         "    def _eval(self, ion_idx):",
@@ -390,51 +402,45 @@ def _emit_method_eval(spec: MechSpec) -> str:
         "        name = ion['name']",
         "        # cgx per-ion leak (zero out in problem config for exact NMODL semantics)",
         "        g = ion['g_leak']",
+        "        I = None",
     ]
-
-    # Map ion-name → list of UFL expressions for voltage-gated conductance contribs.
-    # We extract from the BREAKPOINT block: assignments like `ina = gna*(v-ena)`
-    # tell us which gnar→ion current goes where. Simpler: walk the BREAKPOINT
-    # for assignments `<i_var> = <expr>` and the spec.ions tells us i_var → ion.
-    # Express each channel current as g_<chan> * (phi_m - E_ion) using the
-    # post-Sympy conductance expression from BREAKPOINT.
-    reversal = _reversal_vars(spec)
-    for cap_ion, g_expr in _conductance_terms(spec)[0]:
-        lines.append(f"        if name == '{cap_ion}':")
-        lines.append(f"            g = g + {g_expr}")
-        if cap_ion in reversal:
-            evar = reversal[cap_ion]
-            lines.append(
-                f"            E = self._{evar}_si if self.reversal_source == "
-                f"'nmodl_assigned' else ion['E']"
-            )
-            lines.append("            return g * (p.phi_m_prev - E)")
+    terms = _current_terms(spec)[0]
+    params = {p.name for p in spec.parameters}
+    native: dict[str, list[tuple[str, str]]] = {}
+    for ion, g_expr, evar in terms:
+        if ion in _CGX_IONS:
+            native.setdefault(ion, []).append((g_expr, evar))
+    for ion, items in native.items():
+        evar = items[0][1]
+        if evar in params:
+            e_expr = f"self._{evar}_si"
         else:
-            lines.append("            return g * (p.phi_m_prev - ion['E'])")
-    # Nonspecific current routed through nonspecific_carrier.
-    if spec.nonspecific_currents:
-        # Use first nonspecific current's params (gl, el).
-        # Heuristic: find PARAMETERs gl and el in spec.parameters; use _gl_si and _el_si.
-        gl_si = "self._gl_si" if any(p.name == "gl" for p in spec.parameters) else "0.0"
-        el_si = "self._el_si" if any(p.name == "el" for p in spec.parameters) else "0.0"
+            e_expr = f"self._{evar}_si if self.reversal_source == 'nmodl_assigned' else ion['E']"
+        g_sum = " + ".join(g for g, _ in items)
+        lines.append(f"        if name == '{ion}':")
+        lines.append(f"            E = {e_expr}")
+        lines.append(f"            I = (g + {g_sum}) * (p.phi_m_prev - E)")
+    routed = [(g, e) for ion, g, e in terms if ion not in _CGX_IONS]
+    if routed:
         lines.append("        if name == self.nonspecific_carrier:")
-        lines.append(f"            return g * (p.phi_m_prev - ion['E']) + {gl_si} * (p.phi_m_prev - {el_si})")
-    lines.append("        return self.zero")
+        lines.append("            I = g * (p.phi_m_prev - ion['E']) if I is None else I")
+        for g_expr, evar in routed:
+            if evar in params:
+                e_expr = f"self._{evar}_si"
+            else:
+                e_expr = f"as_scalar('{evar}', getattr(p, '_{evar}', self.{evar})) * 1e-3"
+            lines.append(f"            I = I + ({g_expr}) * (p.phi_m_prev - {e_expr})")
+    lines.append("        return self.zero if I is None else I")
     return "\n".join(lines)
 
 
 def _emit_method_eval_g(spec: MechSpec) -> str:
     """`_eval_g_for_ion(ion_idx)` — V-gated conductance for ion idx (UFL).
 
-    Returns ONLY the gating-modulated conductance contribution this
-    channel makes to ion ``idx`` — i.e. the ``gbar * states_product``
-    term whose linear-in-V part should go on the bilinear form's LHS
-    when ``problem.use_implicit_g_LHS`` is enabled. Leak (``g_leak``)
-    and nonspecific currents are excluded (they're slow-varying and
-    keep explicit treatment via ``_eval``); only the rapidly-varying
-    Na/K-style gating conductances need linearization to bound AP
-    transients. Returns ``self.zero`` for ions this channel doesn't
-    write to.
+    The conductance whose linear-in-V part goes on the bilinear form's LHS
+    when ``problem.use_implicit_g_LHS`` is enabled, routed to ions exactly
+    as in `_eval` (Ca / NONSPECIFIC conductances to the carrier ion).
+    cgx's ``g_leak`` is excluded; the form adds it separately.
 
     Reads the ``_lhs`` state snapshot rather than the live states: the
     conductance sits in the matrix, so it must match the matrix even when
@@ -446,11 +452,21 @@ def _emit_method_eval_g(spec: MechSpec) -> str:
         "        p = self.problem",
         "        ion = p.ion_list[ion_idx]",
         "        name = ion['name']",
+        "        G = None",
     ]
-    for cap_ion, g_expr in _conductance_terms(spec, "_lhs")[0]:
-        lines.append(f"        if name == '{cap_ion}':")
-        lines.append(f"            return {g_expr}")
-    lines.append("        return self.zero")
+    terms = _current_terms(spec, "_lhs")[0]
+    native: dict[str, list[str]] = {}
+    for ion, g_expr, _ in terms:
+        if ion in _CGX_IONS:
+            native.setdefault(ion, []).append(g_expr)
+    for ion, gs in native.items():
+        lines.append(f"        if name == '{ion}':")
+        lines.append(f"            G = {' + '.join(gs)}")
+    routed = [g for ion, g, _ in terms if ion not in _CGX_IONS]
+    if routed:
+        lines.append("        if name == self.nonspecific_carrier:")
+        lines.append(f"            G = ({' + '.join(routed)}) + (self.zero if G is None else G)")
+    lines.append("        return self.zero if G is None else G")
     return "\n".join(lines)
 
 
@@ -555,6 +571,11 @@ def _emit_method_update_gating(spec: MechSpec) -> tuple[str, set[str]]:
         lines.append(f"                {ln}")
     for s in spec.states:
         lines.append(f"                loc_{s}[_ix] = {s}")
+    # A STATE that is itself an ion variable (CaDynamics_E2's `cai`) is
+    # published for the mechanisms that READ it.
+    for s in spec.states:
+        if s in _ion_shared_names(spec):
+            lines.append(f"        ion_write(p, '{s}', self._dofs, {s})")
 
     # Post-loop: lines that depend on the now-updated STATE values.
     # cad.mod's `cai = ca` lands here, which after ion-shared rewriting
@@ -565,7 +586,7 @@ def _emit_method_update_gating(spec: MechSpec) -> tuple[str, set[str]]:
 
     in_scope = _assigned_from_lines(body_for_freevars)
     factors_set: set[str] = set()
-    for f in _conductance_terms(spec)[1]:
+    for f in _current_terms(spec)[1]:
         if f in in_scope:
             lines.append(f"        self._gfac_{f}.value = as_scalar('{f}', {f})")
             factors_set.add(f)
@@ -740,28 +761,6 @@ def _extract_breakpoint_currents(spec: MechSpec) -> dict[str, str]:
     return out
 
 
-def _gating_expr_for_ion(spec: MechSpec, ion_name: str, write_var_rhs: str) -> str | None:
-    """Given the rhs of e.g. `ina = gna*(v-ena)` or `ina = (1e-4)*gna*(v-ena)`,
-    find the conductance var (`gna`) and return its rhs from BREAKPOINT
-    (e.g. `gnabar*m*m*m*h`).
-
-    NMODL allows leading numeric/unit-fudge factors before the gating
-    variable — e.g. M&S 1996 channels emit `(1e-4) * gna * (v - ena)`.
-    Match the LAST identifier before `*(v` to handle both forms.
-    """
-    bp = _extract_breakpoint_currents(spec)
-    import re
-    # Match "<gvar> * ( v ... )" — the conductance variable is the
-    # identifier multiplied by the (v - reversal) factor. Allow any
-    # leading product factors. Anchored by `*(\s*v\b` to avoid matching
-    # an outer parenthesized factor like `(1e-4)`.
-    m = re.search(r"(\w+)\s*\*\s*\(\s*v\b", write_var_rhs)
-    if not m:
-        return None
-    gvar = m.group(1)
-    return bp.get(gvar)
-
-
 _CONDUCTANCE_UNITS = frozenset({"S/cm2", "mho/cm2", "mS/cm2", "pS/um2", "S/m2"})
 
 
@@ -827,40 +826,69 @@ def _conductance_ufl(
 # NEURON's default reversal potentials (mV) when a script never sets them.
 _NEURON_DEFAULT_REVERSAL_MV = {"na": 50.0, "k": -77.0, "ca": 132.4579341637009}
 
+# Ions the vendored cgx KNP-EMI problem tracks as concentration fields.
+# Currents of any other ion (Ca, …) and NONSPECIFIC currents are carried
+# by `self.nonspecific_carrier` with their own fixed reversal potential.
+_CGX_IONS = frozenset({"Na", "K", "Cl"})
 
-def _reversal_vars(spec: MechSpec) -> dict[str, str]:
-    """``{capitalized ion: "e<ion>"}`` for ions whose current this mech
-    computes and whose reversal it READs (e.g. hh.mod → Na: ena, K: ek)."""
+
+def _current_terms(
+    spec: MechSpec, state_suffix: str = "",
+) -> tuple[list[tuple[str | None, str, str]], list[str]]:
+    """Ohmic membrane currents written in BREAKPOINT, as UFL pieces.
+
+    Each ``i = [k*] g*(v - e)`` assignment for a USEION WRITE current or a
+    NONSPECIFIC_CURRENT yields ``(ion, g_expr, e)``: the capitalized ion
+    name (None for nonspecific), the UFL conductance (see
+    `_conductance_ufl`; ``g`` may be a BREAKPOINT variable or a bare
+    PARAMETER such as hh.mod's ``gl``), and the reversal variable name.
+    A leading numeric factor (M&S's ``(1e-4)``) is a NEURON unit
+    conversion and is dropped. Returns the terms and the scalar factors
+    they use.
+    """
+    bp = _extract_breakpoint_currents(spec)
+    params = {p.name for p in spec.parameters}
+    writes = [(ion.name.capitalize(), w) for ion in spec.ions for w in ion.write]
+    writes += [(None, w) for w in spec.nonspecific_currents]
+    terms: list[tuple[str | None, str, str]] = []
+    factors: list[str] = []
+    for ion, write_var in writes:
+        if write_var not in bp:
+            continue
+        m = re.search(r"(\w+)\s*\*\s*\(\s*v\s*-\s*(\w+)\s*\)", bp[write_var])
+        if not m:
+            continue
+        gvar, evar = m.groups()
+        gating_expr = bp.get(gvar, gvar if gvar in params else None)
+        if gating_expr is None:
+            continue
+        expr, fs = _conductance_ufl(spec, gating_expr, state_suffix)
+        terms.append((ion, expr, evar))
+        factors.extend(f for f in fs if f not in factors)
+    return terms, factors
+
+
+def _reversal_kwargs(spec: MechSpec) -> dict[str, str]:
+    """``{e<ion>: ion}`` reversal variables that become constructor kwargs:
+    those of the mech's current terms that aren't PARAMETERs."""
+    params = {p.name for p in spec.parameters}
     out: dict[str, str] = {}
-    term_ions = {cap for cap, _ in _conductance_terms(spec)[0]}
-    for ion in spec.ions:
-        evar = f"e{ion.name}"
-        if ion.name.capitalize() in term_ions and evar in ion.read:
-            out[ion.name.capitalize()] = evar
+    for ion, _, evar in _current_terms(spec)[0]:
+        if ion is not None and evar not in params:
+            out[evar] = ion.lower()
     return out
 
 
-def _conductance_terms(
-    spec: MechSpec, state_suffix: str = "",
-) -> tuple[list[tuple[str, str]], list[str]]:
-    """Per-ion conductance expressions and the scalar factors they use.
+def _has_native_reversal_choice(spec: MechSpec) -> bool:
+    params = {p.name for p in spec.parameters}
+    return any(
+        ion in _CGX_IONS and evar not in params
+        for ion, _, evar in _current_terms(spec)[0]
+    )
 
-    Returns ``([(ion name capitalized, UFL expr), ...], [factor, ...])``.
-    """
-    bp = _extract_breakpoint_currents(spec)
-    terms: list[tuple[str, str]] = []
-    factors: list[str] = []
-    for ion in spec.ions:
-        for write_var in ion.write:
-            if write_var not in bp:
-                continue
-            gating_expr = _gating_expr_for_ion(spec, ion.name, bp[write_var])
-            if gating_expr is None:
-                continue
-            expr, fs = _conductance_ufl(spec, gating_expr, state_suffix)
-            terms.append((ion.name.capitalize(), expr))
-            factors.extend(f for f in fs if f not in factors)
-    return terms, factors
+
+def _has_routed_currents(spec: MechSpec) -> bool:
+    return any(ion not in _CGX_IONS for ion, _, _ in _current_terms(spec)[0])
 
 
 def _proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
