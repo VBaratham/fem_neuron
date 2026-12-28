@@ -42,6 +42,8 @@ META = {
         },
         "bio": {
             "axial_conductivity_scale": 0.53,  # match j7's cable scaling
+            # NEURON uses its default ena=50 / ek=-77 here (nothing sets them).
+            "reversal_source": "nmodl_assigned",
         },
         "mesh": {
             "ecs_pad_um": 200.0,

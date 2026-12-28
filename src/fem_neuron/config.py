@@ -319,7 +319,8 @@ class SolverConfig(_OptionGroup):
             "this many mV since the last assembly, so a stale matrix is "
             "only reused while the membrane is quiet. Needed for active "
             "cells: a fixed stride of 5 blew up at AP onset on M&S j7. "
-            "0 (default) disables."
+            "0 (default) means 1 mV whenever a stride is used with gated "
+            "channels, and off otherwise."
         ),
         "ksp_nonzero_initial_guess": (
             "KSP warm-start — feed previous step's solution as initial "

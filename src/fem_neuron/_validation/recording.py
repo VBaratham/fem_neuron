@@ -295,6 +295,20 @@ class _RecordingSolverKNPEMI:
 
         from fem_neuron.config import config as _fem_config
         dv_trigger_V = float(_fem_config.solver.reassemble_lhs_dv_mV) * 1e-3
+        strided = (
+            bool(getattr(prob, "_reuse_lhs_matrix", False))
+            or int(getattr(prob, "_reassemble_lhs_every", 1)) > 1
+        )
+        gated_snapshot = bool(getattr(p, "use_implicit_g_LHS", False)) and any(
+            hasattr(m, "sync_lhs_state") and hasattr(m, "update_gating_variables")
+            for m in p.ionic_models
+        )
+        if strided and gated_snapshot and dv_trigger_V <= 0:
+            # A fixed stride alone diverged at AP onset (M&S j7, stride 5;
+            # M&S iseg cylinder, stride 10).
+            dv_trigger_V = 1e-3
+            print("[FEM] LHS stride with gated channels: also reassembling when "
+                  "V_m moves > 1 mV (solver.reassemble_lhs_dv_mV)", flush=True)
         membrane_dofs = None
         v_at_assembly = None
         if dv_trigger_V > 0:
