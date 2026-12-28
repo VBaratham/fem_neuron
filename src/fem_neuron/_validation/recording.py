@@ -262,6 +262,31 @@ class _RecordingSolverKNPEMI:
         dt = p.dt
         t = p.t
 
+        # With the linearized-implicit conductance on the LHS, the matrix
+        # holds g(gates). Models with `sync_lhs_state` read g from a gate
+        # snapshot refreshed only at reassembly, so a stale matrix stays
+        # consistent with its RHS counterpart. For any other gated model a
+        # stale matrix injects a spurious (g_old - g_new) * V_n current.
+        lhs_has_gates = bool(getattr(p, "use_implicit_g_LHS", False)) and any(
+            hasattr(m, "_eval_g_for_ion") and hasattr(m, "update_gating_variables")
+            and not hasattr(m, "sync_lhs_state")
+            for m in p.ionic_models
+        )
+        prob = self.recorder.problem
+        if lhs_has_gates and (
+            bool(getattr(prob, "_reuse_lhs_matrix", False))
+            or int(getattr(prob, "_reassemble_lhs_every", 1)) > 1
+        ):
+            import warnings
+            warnings.warn(
+                "reuse_lhs_matrix / reassemble_lhs_every > 1 ignored: with "
+                "solver.cn_implicit_g the LHS depends on gating variables and "
+                "must be reassembled every step.",
+                stacklevel=2,
+            )
+            prob._reuse_lhs_matrix = False
+            prob._reassemble_lhs_every = 1
+
         # Progress reporter: print at start, ~10 times during, and at end.
         # Includes step/total, sim time, wall-time elapsed, ETA, and the
         # current V_m at the first sample DOF (proxy for "is it doing
@@ -345,6 +370,9 @@ class _RecordingSolverKNPEMI:
             else:
                 lhs_now = True
             if lhs_now:
+                for model in p.ionic_models:
+                    if hasattr(model, "sync_lhs_state"):
+                        model.sync_lhs_state()
                 s.assemble()
             else:
                 with s.b.localForm() as loc: loc.set(0.0)

@@ -200,11 +200,13 @@ class CodegenConfig(_OptionGroup):
     derivative_method_default: str = "forward_euler"
     nonspecific_carrier_ion: str = "Cl"
     channel_registration_order: str = "alphabetical"
+    reversal_source_default: str = "nernst"
 
     _CHOICES: ClassVar = {
         "verbatim_handling": ("raise", "warn_skip"),
         "derivative_method_default": ("forward_euler", "backward_euler"),
         "channel_registration_order": ("alphabetical", "topological"),
+        "reversal_source_default": ("nernst", "nmodl_assigned"),
     }
     _HELP: ClassVar = {
         "verbatim_handling": (
@@ -232,6 +234,15 @@ class CodegenConfig(_OptionGroup):
             "'alphabetical' = today's default (brittle). 'topological' "
             "would use USEION READ/WRITE dependencies (not yet "
             "implemented)."
+        ),
+        "reversal_source_default": (
+            "Default of the generated ``reversal_source`` kwarg for "
+            "channels that READ e<ion>. 'nernst' uses cgx's "
+            "concentration-derived ion['E'] in the FEM current (tracks "
+            "KNP-EMI concentration changes). 'nmodl_assigned' uses fixed "
+            "e<ion> constructor kwargs (NEURON defaults ena=50, ek=-77, "
+            "eca=132.5 mV), matching NEURON scripts that never set "
+            "reversals. Baked in at codegen time; overridable per instance."
         ),
     }
 
@@ -273,13 +284,18 @@ class SolverConfig(_OptionGroup):
             "Reassemble the LHS block matrix every N steps. cgx's "
             "bilinear form has time-varying coefficients (Nernst-Planck "
             "flux uses c_prev) but concentrations evolve slowly vs dt "
-            "for typical scenarios — N>1 amortizes assembly cost. HH "
-            "gating affects only the RHS, so this is safe for HH-only "
-            "runs. 1 (default) = reassemble every step."
+            "for typical scenarios — N>1 amortizes assembly cost. Codegen "
+            "channels linearize around the gates at the last reassembly, "
+            "so N>1 stays consistent, but conductance that opens between "
+            "reassemblies is treated explicitly and can destabilize AP "
+            "onset at high densities. Forced to 1 if a gated model without "
+            "`sync_lhs_state` (e.g. cgx's built-in HodgkinHuxley) is "
+            "present under cn_implicit_g. 1 (default) = every step."
         ),
         "reuse_lhs_matrix": (
             "Reuse the step-1 LHS forever (== reassemble_lhs_every=∞). "
             "Right for passive cables; risky once concentrations drift. "
+            "Same cn_implicit_g caveat as reassemble_lhs_every. "
             "False (default) honors reassemble_lhs_every."
         ),
         "ksp_nonzero_initial_guess": (

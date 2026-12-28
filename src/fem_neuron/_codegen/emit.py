@@ -85,7 +85,8 @@ def _emit_header(spec: MechSpec, source_path: str | Path) -> str:
         import numpy as np
         import ufl
 
-        from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel''')
+        from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel
+        from fem_neuron._codegen.runtime import as_scalar, ion_read, ion_write, owned_dofs''')
 
 
 def _emit_helpers(spec: MechSpec) -> str:
@@ -179,10 +180,16 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
     init_body = _emit_init_body(spec)
     str_body = f'        return "{class_name} (generated from {spec.suffix}.mod)"'
 
-    init_block = _emit_method_init(spec)
+    init_block, init_factors = _emit_method_init(spec)
     eval_block = _emit_method_eval(spec)
     eval_g_block = _emit_method_eval_g(spec)
-    update_block = _emit_method_update_gating(spec)
+    update_block, update_factors = _emit_method_update_gating(spec)
+    unset = [f for f in _conductance_terms(spec)[1] if f not in init_factors | update_factors]
+    if unset:
+        raise NotImplementedError(
+            f"{spec.suffix}.mod: conductance factor(s) {unset} are not "
+            f"computed in INITIAL or DERIVATIVE, so codegen can't evaluate them."
+        )
 
     cls_lines = [
         f"class {class_name}(IonicModel):",
@@ -200,6 +207,8 @@ def _emit_class(spec: MechSpec, class_name: str) -> str:
     cls_lines.extend(eval_block.splitlines())
     cls_lines.append("")
     cls_lines.extend(eval_g_block.splitlines())
+    cls_lines.append("")
+    cls_lines.extend(_emit_method_sync_lhs(spec).splitlines())
     if update_block:
         cls_lines.append("")
         cls_lines.extend(update_block.splitlines())
@@ -219,11 +228,20 @@ def _emit_init_signature(spec: MechSpec) -> str:
     (some channels declare celsius as a PARAMETER themselves to expose
     it as a per-instance override).
     """
+    from fem_neuron.config import config as _fc
+
     parts = ["self", "problem", "*", "tags=None"]
     declared_param_names = {p.name for p in spec.parameters}
     for p in spec.parameters:
         default = p.default if p.default is not None else 0.0
         parts.append(f"{p.name}={default}")
+    reversal = _reversal_vars(spec)
+    for evar in reversal.values():
+        if evar not in declared_param_names:
+            default = _NEURON_DEFAULT_REVERSAL_MV.get(evar[1:])
+            parts.append(f"{evar}={default!r}" if default is not None else f"{evar}=float('nan')")
+    if reversal:
+        parts.append(f'reversal_source="{_fc.codegen.reversal_source_default}"')
     if spec.nonspecific_currents:
         parts.append('nonspecific_carrier="Cl"')
     if "celsius" not in declared_param_names:
@@ -248,9 +266,20 @@ def _emit_init_body(spec: MechSpec) -> str:
         lines.append(
             f"self._{p.name}_si = self.{p.name} * {si}  # {p.units or '<unitless>'} -> SI"
         )
+    declared_param_names = {p.name for p in spec.parameters}
+    reversal = _reversal_vars(spec)
+    for evar in reversal.values():
+        if evar not in declared_param_names:
+            lines.append(f"self.{evar} = float({evar})  # mV")
+            lines.append(f"self._{evar}_si = self.{evar} * 0.001  # mV -> SI")
+    if reversal:
+        # 'nmodl_assigned': fixed e<ion> (NEURON-script semantics);
+        # 'nernst': cgx's concentration-derived ion['E'].
+        lines.append('if reversal_source not in ("nmodl_assigned", "nernst"):')
+        lines.append("    raise ValueError(f\"reversal_source must be 'nmodl_assigned' or 'nernst'; got {reversal_source!r}\")")
+        lines.append("self.reversal_source = reversal_source")
     if spec.nonspecific_currents:
         lines.append("self.nonspecific_carrier = nonspecific_carrier")
-    declared_param_names = {p.name for p in spec.parameters}
     if "celsius" not in declared_param_names:
         lines.append("self.celsius = float(celsius)")
     # time_steps_ODE: if caller didn't set it, fall back to config.solver.
@@ -260,23 +289,39 @@ def _emit_init_body(spec: MechSpec) -> str:
     lines.append("self.time_steps_ODE = int(time_steps_ODE)")
     lines.append("self._dt_ode_s = problem.dt.value / self.time_steps_ODE")
     lines.append("self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms")
+    # Scalar conductance factors (e.g. tadj); NaN until _init or
+    # update_gating_variables computes them.
+    for f in _conductance_terms(spec)[1]:
+        lines.append(f"self._gfac_{f} = dfx.fem.Constant(problem.mesh, float('nan'))")
     return "\n".join(lines)
 
 
-def _emit_method_init(spec: MechSpec) -> str:
-    """`_init` — allocate STATE Functions, run INITIAL to seed them."""
+def _emit_method_init(spec: MechSpec) -> tuple[str, set[str]]:
+    """`_init` — allocate STATE Functions, run INITIAL to seed them.
+
+    State Functions are shared by every instance of the mechanism (one
+    instance per section under per-section dispatch); each instance seeds
+    only the DOFs it owns. Returns the code and the conductance factors
+    it sets.
+    """
     lines = [
         "    def _init(self):",
         '        """Allocate STATE Functions and run INITIAL block."""',
         "        p = self.problem",
+        f'        self._dofs = owned_dofs(self, "{spec.suffix}")',
     ]
     if not spec.states:
         lines.append("        # no STATE variables")
-        return "\n".join(lines)
+        return "\n".join(lines), set()
 
+    lines.append("        _ix = slice(None) if self._dofs is None else self._dofs")
     for s in spec.states:
-        lines.append(f'        p._{spec.suffix}_{s} = dfx.fem.Function(p.V); p._{spec.suffix}_{s}.name = "{spec.suffix}_{s}"')
+        for sfx in ("", "_lhs"):
+            fn = f"p._{spec.suffix}_{s}{sfx}"
+            lines.append(f"        if getattr(p, '_{spec.suffix}_{s}{sfx}', None) is None:")
+            lines.append(f'            {fn} = dfx.fem.Function(p.V); {fn}.name = "{spec.suffix}_{s}{sfx}"')
 
+    factors_set: set[str] = set()
     if spec.initial_body_ast is not None:
         # Run the INITIAL block as a scalar evaluation at v_init, then
         # broadcast to the per-DOF arrays.
@@ -295,11 +340,37 @@ def _emit_method_init(spec: MechSpec) -> str:
         # Local names (m, h, n) need to exist as scalars before
         # assignment. Translate the INITIAL body — it'll call rates(v)
         # then assign m=minf etc.
+        init_lines: list[str] = []
         for line in translate_block(spec.initial_body_ast):
-            lines.extend(_inline_initial_line(line, spec))
-        # Broadcast to the arrays.
+            init_lines.extend(_inline_initial_line(line, spec))
+        lines.extend(init_lines)
+        # Broadcast to this instance's DOFs.
         for s in spec.states:
-            lines.append(f"        p._{spec.suffix}_{s}.x.array[:] = float({s})")
+            lines.append(f"        p._{spec.suffix}_{s}.x.array[_ix] = float({s})")
+        in_scope = _assigned_from_lines(init_lines) | declared_param_names | {"celsius"}
+        for f in _conductance_terms(spec)[1]:
+            if f in in_scope:
+                lines.append(f"        self._gfac_{f}.value = as_scalar('{f}', {f})")
+                factors_set.add(f)
+    lines.append("        self.sync_lhs_state()")
+    return "\n".join(lines), factors_set
+
+
+def _emit_method_sync_lhs(spec: MechSpec) -> str:
+    """`sync_lhs_state` — copy live states into the `_lhs` snapshot that
+    `_eval_g_for_ion` reads. Called whenever the LHS matrix is reassembled."""
+    lines = [
+        "    def sync_lhs_state(self):",
+        '        """Refresh the gate snapshot used by the implicit-conductance LHS term."""',
+        "        p = self.problem",
+    ]
+    if not spec.states:
+        lines.append("        pass")
+        return "\n".join(lines)
+    lines.append("        _ix = slice(None) if self._dofs is None else self._dofs")
+    for s in spec.states:
+        fn = f"p._{spec.suffix}_{s}"
+        lines.append(f"        {fn}_lhs.x.array[_ix] = {fn}.x.array[_ix]")
     return "\n".join(lines)
 
 
@@ -325,20 +396,21 @@ def _emit_method_eval(spec: MechSpec) -> str:
     # We extract from the BREAKPOINT block: assignments like `ina = gna*(v-ena)`
     # tell us which gnar→ion current goes where. Simpler: walk the BREAKPOINT
     # for assignments `<i_var> = <expr>` and the spec.ions tells us i_var → ion.
-    bp_currents = _extract_breakpoint_currents(spec)
-    for ion in spec.ions:
-        for write_var in ion.write:
-            if write_var in bp_currents:
-                # Express the channel-current as g_<chan> * (phi_m - E_ion)
-                # using the post-Sympy CONDUCTANCE hint forms from BREAKPOINT.
-                gating_expr = _gating_expr_for_ion(spec, ion.name, bp_currents[write_var])
-                if gating_expr is not None:
-                    si_param_name = _si_param_for_gating(spec, gating_expr)
-                    cap_ion = ion.name.capitalize()
-                    lines.append(f"        if name == '{cap_ion}':")
-                    states_expr = " * ".join(f"p._{spec.suffix}_{s}" for s in _states_in_gating(spec, gating_expr))
-                    lines.append(f"            g = g + {si_param_name} * {states_expr}")
-                    lines.append("            return g * (p.phi_m_prev - ion['E'])")
+    # Express each channel current as g_<chan> * (phi_m - E_ion) using the
+    # post-Sympy conductance expression from BREAKPOINT.
+    reversal = _reversal_vars(spec)
+    for cap_ion, g_expr in _conductance_terms(spec)[0]:
+        lines.append(f"        if name == '{cap_ion}':")
+        lines.append(f"            g = g + {g_expr}")
+        if cap_ion in reversal:
+            evar = reversal[cap_ion]
+            lines.append(
+                f"            E = self._{evar}_si if self.reversal_source == "
+                f"'nmodl_assigned' else ion['E']"
+            )
+            lines.append("            return g * (p.phi_m_prev - E)")
+        else:
+            lines.append("            return g * (p.phi_m_prev - ion['E'])")
     # Nonspecific current routed through nonspecific_carrier.
     if spec.nonspecific_currents:
         # Use first nonspecific current's params (gl, el).
@@ -363,6 +435,10 @@ def _emit_method_eval_g(spec: MechSpec) -> str:
     Na/K-style gating conductances need linearization to bound AP
     transients. Returns ``self.zero`` for ions this channel doesn't
     write to.
+
+    Reads the ``_lhs`` state snapshot rather than the live states: the
+    conductance sits in the matrix, so it must match the matrix even when
+    the LHS is reassembled only every N steps (see `sync_lhs_state`).
     """
     lines = [
         "    def _eval_g_for_ion(self, ion_idx):",
@@ -371,34 +447,28 @@ def _emit_method_eval_g(spec: MechSpec) -> str:
         "        ion = p.ion_list[ion_idx]",
         "        name = ion['name']",
     ]
-    bp_currents = _extract_breakpoint_currents(spec)
-    for ion in spec.ions:
-        for write_var in ion.write:
-            if write_var in bp_currents:
-                gating_expr = _gating_expr_for_ion(spec, ion.name, bp_currents[write_var])
-                if gating_expr is not None:
-                    si_param_name = _si_param_for_gating(spec, gating_expr)
-                    cap_ion = ion.name.capitalize()
-                    states_expr = " * ".join(
-                        f"p._{spec.suffix}_{s}"
-                        for s in _states_in_gating(spec, gating_expr)
-                    )
-                    lines.append(f"        if name == '{cap_ion}':")
-                    lines.append(f"            return {si_param_name} * {states_expr}")
+    for cap_ion, g_expr in _conductance_terms(spec, "_lhs")[0]:
+        lines.append(f"        if name == '{cap_ion}':")
+        lines.append(f"            return {g_expr}")
     lines.append("        return self.zero")
     return "\n".join(lines)
 
 
-def _emit_method_update_gating(spec: MechSpec) -> str:
-    """`update_gating_variables` — vectorized substep on STATE arrays."""
+def _emit_method_update_gating(spec: MechSpec) -> tuple[str, set[str]]:
+    """`update_gating_variables` — vectorized substep on STATE arrays.
+
+    Operates only on the DOFs this instance owns (see `runtime.owned_dofs`).
+    Returns the code and the conductance factors it refreshes.
+    """
     if not spec.states or spec.derivative_body_ast is None:
-        return ""
+        return "", set()
 
     lines = [
         "    def update_gating_variables(self):",
         '        """Vectorized Rush-Larsen / forward-Euler substep using post-Sympy DERIVATIVE."""',
         "        p = self.problem",
-        "        v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)",
+        "        _ix = slice(None) if self._dofs is None else self._dofs",
+        "        v = p.phi_m_prev.x.array[_ix] * 1000.0  # V -> mV (NMODL convention)",
         "        dt = self._dt_ode_ms",
     ]
 
@@ -480,20 +550,27 @@ def _emit_method_update_gating(spec: MechSpec) -> str:
     lines.append(f"        with {cm_lines}:")
     lines.append(f"            for _ in range(self.time_steps_ODE):")
     for s in spec.states:
-        lines.append(f"                {s} = loc_{s}[:]")
+        lines.append(f"                {s} = loc_{s}[_ix]")
     for ln in update_lines:
         lines.append(f"                {ln}")
     for s in spec.states:
-        lines.append(f"                loc_{s}[:] = {s}")
+        lines.append(f"                loc_{s}[_ix] = {s}")
 
     # Post-loop: lines that depend on the now-updated STATE values.
     # cad.mod's `cai = ca` lands here, which after ion-shared rewriting
-    # also propagates `p._cai = cai` so downstream mechs (kca) see the
+    # also propagates `cai` to `p._cai` so downstream mechs (kca) see the
     # fresh shell-concentration this PDE step.
     for ln in post_loop_lines:
         lines.append(f"        {_rewrite_ion_shared_assignment(ln, spec)}")
 
-    return "\n".join(lines)
+    in_scope = _assigned_from_lines(body_for_freevars)
+    factors_set: set[str] = set()
+    for f in _conductance_terms(spec)[1]:
+        if f in in_scope:
+            lines.append(f"        self._gfac_{f}.value = as_scalar('{f}', {f})")
+            factors_set.add(f)
+
+    return "\n".join(lines), factors_set
 
 
 def _expand_proc_calls_in_lines(lines: list[str], spec: MechSpec) -> list[str]:
@@ -685,37 +762,105 @@ def _gating_expr_for_ion(spec: MechSpec, ion_name: str, write_var_rhs: str) -> s
     return bp.get(gvar)
 
 
-def _si_param_for_gating(spec: MechSpec, gating_expr: str) -> str:
-    """Given a gating expression like `tadj*gbar*m*m*m*h`, find the SI-
-    converted conductance-density parameter reference (e.g.
-    `self._gbar_si`).
+_CONDUCTANCE_UNITS = frozenset({"S/cm2", "mho/cm2", "mS/cm2", "pS/um2", "S/m2"})
 
-    NMODL gating expressions often include scaling factors like ``tadj``
-    (Q10 temperature adjustment) before the actual conductance density
-    parameter. Find the first PARAMETER name in the product — that's the
-    conductance density (in SI-friendly units like S/cm² or pS/µm²).
 
-    Note: this drops the ``tadj`` factor from the FEM-side current. M&S
-    channels at celsius=37, temp=23, q10=2.3 give tadj ≈ 3.16, so this
-    is a meaningful undercount. Tracked as a separate codegen-fidelity
-    issue.
+def _conductance_density_param(spec: MechSpec, tokens: list[str]) -> str | None:
+    """The PARAMETER in a conductance product that carries the density units.
+
+    Prefers a PARAMETER declared in conductance-density units; falls back
+    to the first PARAMETER in the product.
     """
-    tokens = gating_expr.replace("*", " ").split()
-    declared_params = {p.name for p in spec.parameters}
-    for tok in tokens:
-        if tok in declared_params:
+    params = {p.name: p for p in spec.parameters}
+    in_expr = [t for t in tokens if t in params]
+    for t in in_expr:
+        if (params[t].units or "").replace(" ", "") in _CONDUCTANCE_UNITS:
+            return t
+    return in_expr[0] if in_expr else None
+
+
+def _conductance_ufl(
+    spec: MechSpec, gating_expr: str, state_suffix: str = "",
+) -> tuple[str, list[str]]:
+    """Translate a BREAKPOINT conductance product into a UFL expression.
+
+    ``tadj*gbar*m^3*h`` becomes
+    ``self._gfac_tadj*self._gbar_si*p._na_m**3*p._na_h``. STATEs map to
+    the shared state Functions, the density PARAMETER to its SI value,
+    other PARAMETERs to their raw value, and any remaining name (an
+    ASSIGNED scalar such as ``tadj``) to a ``self._gfac_<name>`` Constant
+    that `_init` / `update_gating_variables` keep current. Returns the
+    expression and the list of those factor names.
+    """
+    if re.search(r"\b[A-Za-z_]\w*\s*\(", gating_expr):
+        raise NotImplementedError(
+            f"{spec.suffix}.mod: function call in conductance expression "
+            f"{gating_expr!r} is not supported by codegen."
+        )
+    tokens = re.findall(r"\b[A-Za-z_]\w*\b", gating_expr)
+    density = _conductance_density_param(spec, tokens)
+    if density is None:
+        raise NotImplementedError(
+            f"{spec.suffix}.mod: no conductance-density PARAMETER found in "
+            f"conductance expression {gating_expr!r}."
+        )
+    params = {p.name for p in spec.parameters}
+    states = set(spec.states)
+    factors: list[str] = []
+
+    def sub(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok in states:
+            return f"p._{spec.suffix}_{tok}{state_suffix}"
+        if tok == density:
             return f"self._{tok}_si"
-    return "self.zero"
+        if tok in params:
+            return f"self.{tok}"
+        if tok not in factors:
+            factors.append(tok)
+        return f"self._gfac_{tok}"
+
+    expr = re.sub(r"\b[A-Za-z_]\w*\b", sub, gating_expr).replace("^", "**")
+    return expr, factors
 
 
-def _states_in_gating(spec: MechSpec, gating_expr: str) -> list[str]:
-    """Return the STATE variable names appearing in a gating expression,
-    counted with multiplicity (e.g. `m*m*m*h` → ['m','m','m','h'])."""
-    out: list[str] = []
-    for tok in gating_expr.replace("*", " ").split():
-        if tok in spec.states:
-            out.append(tok)
+# NEURON's default reversal potentials (mV) when a script never sets them.
+_NEURON_DEFAULT_REVERSAL_MV = {"na": 50.0, "k": -77.0, "ca": 132.4579341637009}
+
+
+def _reversal_vars(spec: MechSpec) -> dict[str, str]:
+    """``{capitalized ion: "e<ion>"}`` for ions whose current this mech
+    computes and whose reversal it READs (e.g. hh.mod → Na: ena, K: ek)."""
+    out: dict[str, str] = {}
+    term_ions = {cap for cap, _ in _conductance_terms(spec)[0]}
+    for ion in spec.ions:
+        evar = f"e{ion.name}"
+        if ion.name.capitalize() in term_ions and evar in ion.read:
+            out[ion.name.capitalize()] = evar
     return out
+
+
+def _conductance_terms(
+    spec: MechSpec, state_suffix: str = "",
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Per-ion conductance expressions and the scalar factors they use.
+
+    Returns ``([(ion name capitalized, UFL expr), ...], [factor, ...])``.
+    """
+    bp = _extract_breakpoint_currents(spec)
+    terms: list[tuple[str, str]] = []
+    factors: list[str] = []
+    for ion in spec.ions:
+        for write_var in ion.write:
+            if write_var not in bp:
+                continue
+            gating_expr = _gating_expr_for_ion(spec, ion.name, bp[write_var])
+            if gating_expr is None:
+                continue
+            expr, fs = _conductance_ufl(spec, gating_expr, state_suffix)
+            terms.append((ion.name.capitalize(), expr))
+            factors.extend(f for f in fs if f not in factors)
+    return terms, factors
 
 
 def _proc_output_names(spec: MechSpec, proc_name: str) -> list[str]:
@@ -795,7 +940,7 @@ def _free_var_plumbing_lines(spec: MechSpec, body_lines: list[str]) -> list[str]
             # Ion-shared takes precedence over PARAMETER even if the
             # .mod file declares both (NMODL-isms — see `cai (mM)`
             # in M&S kca.mod's PARAMETER block).
-            out.append(f"        {name} = getattr(p, '_{name}', 0.0)")
+            out.append(f"        {name} = ion_read(p, '{name}', self._dofs)")
         elif name in param_names:
             out.append(f"        {name} = self.{name}")
         elif name == "celsius":
@@ -807,10 +952,11 @@ def _free_var_plumbing_lines(spec: MechSpec, body_lines: list[str]) -> list[str]
 
 def _rewrite_ion_shared_assignment(line: str, spec: MechSpec) -> str:
     """If `line` assigns to a NMODL ion-shared name, also propagate to
-    `p._<name>` so downstream mechs see the new value.
+    `p._<name>` (at this instance's DOFs) so downstream mechs see the
+    new value.
 
     Example: cad.mod's `cai = ca` becomes:
-        cai = ca; p._cai = cai
+        cai = ca; ion_write(p, 'cai', self._dofs, cai)
     Compound expression so the local name still has the value (other
     code in the body may reference it).
     """
@@ -821,7 +967,7 @@ def _rewrite_ion_shared_assignment(line: str, spec: MechSpec) -> str:
     indent, target, rhs = m.group(1), m.group(2), m.group(3)
     if target not in _ion_shared_names(spec):
         return line
-    return f"{indent}{target} = {rhs}; p._{target} = {target}"
+    return f"{indent}{target} = {rhs}; ion_write(p, '{target}', self._dofs, {target})"
 
 
 def _assigned_from_lines(body_lines: list[str]) -> set[str]:

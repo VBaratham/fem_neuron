@@ -4,7 +4,7 @@ Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuro
 Suffix:    hh
 STATE:     m, h, n
 Ions:      na, k
-Generated: 2026-04-27 21:52:43 UTC
+Generated: 2026-12-28 06:29:47 UTC
 
 Re-generate with::
 
@@ -18,6 +18,7 @@ import numpy as np
 import ufl
 
 from CGx.KNPEMI.KNPEMIx_ionic_model import IonicModel
+from fem_neuron._codegen.runtime import as_scalar, ion_read, ion_write, owned_dofs
 
 def vtrap(x, y):
     """Translated NMODL FUNCTION vtrap."""
@@ -46,7 +47,7 @@ def rates(v, celsius):
 class HhGenerated(IonicModel):
     """Generated IonicModel for NMODL SUFFIX `hh`."""
 
-    def __init__(self, problem, *, tags=None, gnabar=0.12, gkbar=0.036, gl=0.0003, el=-54.3, ena=50.0, ek=-77.0, reversal_source="nmodl_assigned", nonspecific_carrier="Cl", celsius=6.3, time_steps_ODE=25):
+    def __init__(self, problem, *, tags=None, gnabar=0.12, gkbar=0.036, gl=0.0003, el=-54.3, ena=50.0, ek=-77.0, reversal_source="nmodl_assigned", nonspecific_carrier="Cl", celsius=6.3, time_steps_ODE=None):
         super().__init__(problem, tags)
         self.gnabar = float(gnabar)  # S/cm2
         self._gnabar_si = self.gnabar * 10000.0  # S/cm2 -> SI
@@ -56,26 +57,18 @@ class HhGenerated(IonicModel):
         self._gl_si = self.gl * 10000.0  # S/cm2 -> SI
         self.el = float(el)  # mV
         self._el_si = self.el * 0.001  # mV -> SI
-        # ena, ek: NEURON hh.mod's USEION declarations don't bind these to
-        # any specific value; they default to whatever the surrounding
-        # script sets (often 50/-77). With ``reversal_source ==
-        # "nmodl_assigned"`` (default) we use the values passed in here,
-        # matching NEURON's cell-script convention. With ``"nernst"`` we
-        # fall through to ``ion['E']`` which cgx computes from per-ion
-        # concentrations (different model: drifts as concentrations
-        # change, suitable for KNP-EMI long-timescale runs).
         self.ena = float(ena)  # mV
-        self._ena_si = self.ena * 0.001
+        self._ena_si = self.ena * 0.001  # mV -> SI
         self.ek = float(ek)  # mV
-        self._ek_si = self.ek * 0.001
+        self._ek_si = self.ek * 0.001  # mV -> SI
         if reversal_source not in ("nmodl_assigned", "nernst"):
-            raise ValueError(
-                f"reversal_source must be 'nmodl_assigned' or 'nernst'; "
-                f"got {reversal_source!r}"
-            )
+            raise ValueError(f"reversal_source must be 'nmodl_assigned' or 'nernst'; got {reversal_source!r}")
         self.reversal_source = reversal_source
         self.nonspecific_carrier = nonspecific_carrier
         self.celsius = float(celsius)
+        if time_steps_ODE is None:
+            from fem_neuron.config import config as _fc
+            time_steps_ODE = _fc.solver.time_steps_ode
         self.time_steps_ODE = int(time_steps_ODE)
         self._dt_ode_s = problem.dt.value / self.time_steps_ODE
         self._dt_ode_ms = self._dt_ode_s * 1e3  # NEURON wants ms
@@ -86,13 +79,28 @@ class HhGenerated(IonicModel):
     def _init(self):
         """Allocate STATE Functions and run INITIAL block."""
         p = self.problem
-        p._hh_m = dfx.fem.Function(p.V); p._hh_m.name = "hh_m"
-        p._hh_h = dfx.fem.Function(p.V); p._hh_h.name = "hh_h"
-        p._hh_n = dfx.fem.Function(p.V); p._hh_n.name = "hh_n"
+        self._dofs = owned_dofs(self, "hh")
+        _ix = slice(None) if self._dofs is None else self._dofs
+        if getattr(p, '_hh_m', None) is None:
+            p._hh_m = dfx.fem.Function(p.V); p._hh_m.name = "hh_m"
+        if getattr(p, '_hh_m_lhs', None) is None:
+            p._hh_m_lhs = dfx.fem.Function(p.V); p._hh_m_lhs.name = "hh_m_lhs"
+        if getattr(p, '_hh_h', None) is None:
+            p._hh_h = dfx.fem.Function(p.V); p._hh_h.name = "hh_h"
+        if getattr(p, '_hh_h_lhs', None) is None:
+            p._hh_h_lhs = dfx.fem.Function(p.V); p._hh_h_lhs.name = "hh_h_lhs"
+        if getattr(p, '_hh_n', None) is None:
+            p._hh_n = dfx.fem.Function(p.V); p._hh_n.name = "hh_n"
+        if getattr(p, '_hh_n_lhs', None) is None:
+            p._hh_n_lhs = dfx.fem.Function(p.V); p._hh_n_lhs.name = "hh_n_lhs"
 
         # Translated INITIAL block (scalar-evaluated at v_init).
         v = float(p.phi_m_init.value) * 1000.0  # V -> mV
         celsius = self.celsius
+        gnabar = self.gnabar
+        gkbar = self.gkbar
+        gl = self.gl
+        el = self.el
         rates_out = rates(v, celsius)
         hinf = rates_out['hinf']
         htau = rates_out['htau']
@@ -103,9 +111,10 @@ class HhGenerated(IonicModel):
         m = minf
         h = hinf
         n = ninf
-        p._hh_m.x.array[:] = float(m)
-        p._hh_h.x.array[:] = float(h)
-        p._hh_n.x.array[:] = float(n)
+        p._hh_m.x.array[_ix] = float(m)
+        p._hh_h.x.array[_ix] = float(h)
+        p._hh_n.x.array[_ix] = float(n)
+        self.sync_lhs_state()
 
     def _eval(self, ion_idx):
         """Per-ion membrane channel current density (UFL, A/m²)."""
@@ -114,36 +123,50 @@ class HhGenerated(IonicModel):
         name = ion['name']
         # cgx per-ion leak (zero out in problem config for exact NMODL semantics)
         g = ion['g_leak']
-        # Reversal potentials. NEURON's hh.mod USEION blocks just say
-        # "READ ena/ek" without binding them to concentrations; the
-        # surrounding cell script supplies them. Default behaviour here
-        # mirrors that: use the constant ena/ek passed at construction
-        # time. The ``"nernst"`` mode falls through to cgx's
-        # concentration-derived ``ion['E']``.
-        E_na = self._ena_si if self.reversal_source == "nmodl_assigned" else ion['E']
-        E_k = self._ek_si if self.reversal_source == "nmodl_assigned" else ion['E']
         if name == 'Na':
-            g = g + self._gnabar_si * p._hh_m * p._hh_m * p._hh_m * p._hh_h
-            return g * (p.phi_m_prev - E_na)
+            g = g + self._gnabar_si*p._hh_m*p._hh_m*p._hh_m*p._hh_h
+            E = self._ena_si if self.reversal_source == 'nmodl_assigned' else ion['E']
+            return g * (p.phi_m_prev - E)
         if name == 'K':
-            g = g + self._gkbar_si * p._hh_n * p._hh_n * p._hh_n * p._hh_n
-            return g * (p.phi_m_prev - E_k)
+            g = g + self._gkbar_si*p._hh_n*p._hh_n*p._hh_n*p._hh_n
+            E = self._ek_si if self.reversal_source == 'nmodl_assigned' else ion['E']
+            return g * (p.phi_m_prev - E)
         if name == self.nonspecific_carrier:
             return g * (p.phi_m_prev - ion['E']) + self._gl_si * (p.phi_m_prev - self._el_si)
         return self.zero
 
+    def _eval_g_for_ion(self, ion_idx):
+        """V-gated conductance contribution to ion idx (UFL, S/m²)."""
+        p = self.problem
+        ion = p.ion_list[ion_idx]
+        name = ion['name']
+        if name == 'Na':
+            return self._gnabar_si*p._hh_m_lhs*p._hh_m_lhs*p._hh_m_lhs*p._hh_h_lhs
+        if name == 'K':
+            return self._gkbar_si*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs*p._hh_n_lhs
+        return self.zero
+
+    def sync_lhs_state(self):
+        """Refresh the gate snapshot used by the implicit-conductance LHS term."""
+        p = self.problem
+        _ix = slice(None) if self._dofs is None else self._dofs
+        p._hh_m_lhs.x.array[_ix] = p._hh_m.x.array[_ix]
+        p._hh_h_lhs.x.array[_ix] = p._hh_h.x.array[_ix]
+        p._hh_n_lhs.x.array[_ix] = p._hh_n.x.array[_ix]
+
     def update_gating_variables(self):
         """Vectorized Rush-Larsen / forward-Euler substep using post-Sympy DERIVATIVE."""
         p = self.problem
-        v = p.phi_m_prev.x.array * 1000.0  # V -> mV (NMODL convention)
+        _ix = slice(None) if self._dofs is None else self._dofs
+        v = p.phi_m_prev.x.array[_ix] * 1000.0  # V -> mV (NMODL convention)
         dt = self._dt_ode_ms
         celsius = self.celsius
-        ek = getattr(p, '_ek', 0.0)
-        ena = getattr(p, '_ena', 0.0)
+        ek = ion_read(p, 'ek', self._dofs)
+        ena = ion_read(p, 'ena', self._dofs)
         gkbar = self.gkbar
         gnabar = self.gnabar
-        ik = getattr(p, '_ik', 0.0)
-        ina = getattr(p, '_ina', 0.0)
+        ik = ion_read(p, 'ik', self._dofs)
+        ina = ion_read(p, 'ina', self._dofs)
         rates_out = rates(v, celsius)
         hinf = rates_out['hinf']
         htau = rates_out['htau']
@@ -153,16 +176,16 @@ class HhGenerated(IonicModel):
         ntau = rates_out['ntau']
         with p._hh_m.x.petsc_vec.localForm() as loc_m, p._hh_h.x.petsc_vec.localForm() as loc_h, p._hh_n.x.petsc_vec.localForm() as loc_n:
             for _ in range(self.time_steps_ODE):
-                m = loc_m[:]
-                h = loc_h[:]
-                n = loc_n[:]
+                m = loc_m[_ix]
+                h = loc_h[_ix]
+                n = loc_n[_ix]
                 m = minf-(-m+minf)*np.exp(-dt/mtau)
                 h = hinf-(-h+hinf)*np.exp(-dt/htau)
                 n = ninf-(-n+ninf)*np.exp(-dt/ntau)
-                loc_m[:] = m
-                loc_h[:] = h
-                loc_n[:] = n
+                loc_m[_ix] = m
+                loc_h[_ix] = h
+                loc_n[_ix] = n
         gna = gnabar*m*m*m*h
-        ina = gna*(v-ena); p._ina = ina
+        ina = gna*(v-ena); ion_write(p, 'ina', self._dofs, ina)
         gk = gkbar*n*n*n*n
-        ik = gk*(v-ek); p._ik = ik
+        ik = gk*(v-ek); ion_write(p, 'ik', self._dofs, ik)

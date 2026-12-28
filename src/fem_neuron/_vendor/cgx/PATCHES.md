@@ -109,6 +109,23 @@ still produces the upstream behavior.
   Codegen-emitted `IonicModel` subclasses (from `fem_neuron._codegen.emit`)
   also expose this method automatically.
 
+- **`HodgkinHuxley._init` / `update_gating_variables`** — single gate
+  owner per problem. Per-section dispatch creates one HH instance per
+  membrane tag, all sharing `p.n`/`p.m`/`p.h` and the problem-global
+  rate constants; upstream, every instance advanced every DOF, so N
+  sections advanced the gates N× per step. Now the first instance
+  allocates and advances the gates and the rest are no-ops.
+
+---
+
+## `src/CGx/KNPEMI/KNPEMIx_solver.py`
+
+- **`setup_solver`** — direct solver forces `setInitialGuessNonzero(False)`
+  after `setFromOptions()`. cgx writes KSP settings into PETSc's
+  process-global options database, so an earlier iterative solve in the
+  same process left `ksp_initial_guess_nonzero` set and the next MUMPS
+  (`preonly`) solve raised PETSc error 83.
+
 ---
 
 ## `src/CGx/utils/mixed_dim_problem.py`

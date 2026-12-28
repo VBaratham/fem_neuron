@@ -467,7 +467,18 @@ class HodgkinHuxley(IonicModel):
         """ Initialize gating variables and time modulo variable used in the Hodgkin-Huxley model. """
 
         # Alias
-        p = self.problem		
+        p = self.problem
+
+        # Set modulo time variable
+        self.t_mod = dfx.fem.Constant(p.mesh, 0.0)
+
+        # fem_neuron patch: per-section dispatch creates one instance per
+        # membrane tag, all sharing p.n/p.m/p.h and the problem-global
+        # rate constants. Only the first instance owns (and advances) the
+        # gates; otherwise every instance would advance all DOFs each step.
+        if getattr(p, "_hh_gate_owner", None) is not None:
+            return
+        p._hh_gate_owner = self
 
         # Gating variable finite element functions
         p.n = dfx.fem.Function(p.V); p.n.name = "n"
@@ -480,9 +491,6 @@ class HodgkinHuxley(IonicModel):
         p.h.x.array[:] = p.h_init.value
 
         PETSc.Sys.Print(f"Initial n = {p.n_init.value}\nm = {p.m_init.value}\nh = {p.h_init.value}")
-
-        # Set modulo time variable
-        self.t_mod = dfx.fem.Constant(p.mesh, 0.0)
 
     def _eval(self, ion_idx: int) -> ufl.Coefficient:
         """ Evaluate and return the (passive) ionic channel current for ion number 'ion_idx'.
@@ -622,10 +630,13 @@ class HodgkinHuxley(IonicModel):
     def update_gating_variables(self):
         """ Update the gating variables n, m, h using either the Rush-Larsen method or Forward Euler. """
 
+        p = self.problem # Problem instance
+        if getattr(p, "_hh_gate_owner", self) is not self:
+            return  # fem_neuron patch: see _init
+
         # Start timer
         tic = time.perf_counter()
-        
-        p = self.problem # Problem instance
+
         dt_ode = self.dt_ode # ODE timestep size [s]
 
         # Compute V_M variable for the Hodgkin-Huxley equations
