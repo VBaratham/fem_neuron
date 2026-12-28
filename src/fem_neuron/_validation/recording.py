@@ -187,14 +187,20 @@ class _PhiMRecorder:
                 if name in self._MECH_CURRENT_NAMES:
                     self._mech_state_keys.append(name)
                     continue
+                if name.endswith("_lhs"):
+                    continue
                 if any(name.startswith(pfx) for pfx in self._MECH_STATE_PREFIXES):
                     val = getattr(p, name, None)
                     if hasattr(val, "x") and hasattr(val.x, "array"):
                         self._mech_state_keys.append(name)
-            n_x = len(safe)
-            for k in self._mech_state_keys:
+        # Ion currents only exist once a mechanism's first update has run.
+        for name in self._MECH_CURRENT_NAMES:
+            if name not in self._mech_state_keys and hasattr(p, name):
+                self._mech_state_keys.append(name)
+        for k in self._mech_state_keys:
+            if k not in self._mech_state_xt:
                 self._mech_state_xt[k] = np.zeros(
-                    (n_x, self.n_steps + 1), dtype=np.float64,
+                    (len(safe), self.n_steps + 1), dtype=np.float64,
                 )
         for name in self._mech_state_keys:
             val = getattr(p, name, None)

@@ -1,0 +1,43 @@
+"""M&S j7 diagnostic: 1 nA step at the soma from t=1 ms, 5 ms total.
+
+Fires one AP within ~1.5 ms of stim onset, so it's ~8× cheaper than the
+fig1b protocol in ``comparisons/ms_j7/`` while exercising the same cell,
+mesh and channels. Records Na/Kv gates and [Ca]_i on both backends for
+``diag_compare.py``.
+
+``FEM_LHS_STRIDE=N`` in the environment sets
+``solver.reassemble_lhs_every`` (default 1).
+
+Run via ``python comparisons/runner.py ms_j7_diag``.
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import os
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "_ms_j7_scenario", Path(__file__).parent.parent / "ms_j7" / "scenario.py"
+)
+_ms_j7 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ms_j7)
+
+WORKING_DIR = _ms_j7.WORKING_DIR
+
+_fem_config = copy.deepcopy(_ms_j7.FEM_CONFIG)
+_fem_config["solver"]["reassemble_lhs_every"] = int(os.environ.get("FEM_LHS_STRIDE", "1"))
+
+META = {
+    "title": "M&S 1996 j7 — 1 nA step at soma (diagnostic)",
+    "site": "iseg(0.5)",
+    "stim_t_ms": 1.0,
+    "stim_amp_nA": 1.0,
+    "stim_dur_ms": 900.0,
+    "v_e_t_radii_um": (70.0, 100.0),
+    "fem_config": _fem_config,
+}
+
+
+def run(h) -> dict:
+    return _ms_j7.run_protocol(h, amp_nA=1.0, delay_ms=1.0, tstop_ms=5.0)
