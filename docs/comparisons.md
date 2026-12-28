@@ -18,9 +18,11 @@ applied to per-segment `i_membrane_`; on the fem_neuron side it's the
 solver's `phi_e` snapped to the nearest ECS DOF. Both are in µV.
 
 These plots get regenerated as the simulator improves; the gap between
-the two traces is the headline regression metric. All plots on this
-page were regenerated on 2026-12-28 after the per-section codegen fix
-(see the README's "Note on older results").
+the two traces is the headline regression metric. The plots
+were regenerated on 2026-12-28 after the per-section codegen fix (see
+the README's "Note on older results"), except `hh_cylinder`, which dates
+from April 2026. The j7 plots predate the membrane-tagging fix made
+later that day and are being re-run.
 
 All scenarios at a glance (`python comparisons/summary.py`):
 
