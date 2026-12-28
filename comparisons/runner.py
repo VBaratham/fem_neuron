@@ -245,16 +245,16 @@ def _plot_v_e_t(ax, t_n, v_e_n_one, t_f, v_e_f_one, r_um, xyz_um):
     ax.grid(alpha=0.3)
 
 
-def _names(tag: str | None) -> tuple[str, str]:
-    """(FEM trace file, overlay file) for an optional run tag."""
+def _names(tag: str | None) -> tuple[str, str, str]:
+    """(NEURON trace, FEM trace, overlay) file names for an optional run tag."""
     if not tag:
-        return "trace_fem.npz", "overlay.png"
-    return f"trace_fem.{tag}.npz", f"overlay.{tag}.png"
+        return "trace_neuron.npz", "trace_fem.npz", "overlay.png"
+    return f"trace_neuron.{tag}.npz", f"trace_fem.{tag}.npz", f"overlay.{tag}.png"
 
 
 def _replot(scenario_dir: Path, meta: dict, tag: str | None = None) -> None:
-    fem_name, overlay_name = _names(tag)
-    n = np.load(scenario_dir / "trace_neuron.npz")
+    neuron_name, fem_name, overlay_name = _names(tag)
+    n = np.load(scenario_dir / neuron_name)
     f = np.load(scenario_dir / fem_name)
     if "probes_um" in n.files:
         probes_um = n["probes_um"]
@@ -285,7 +285,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False,
          tag: str | None = None) -> None:
     import os
 
-    fem_name, overlay_name = _names(tag)
+    neuron_name, fem_name, overlay_name = _names(tag)
 
     scenario_dir = (HERE / scenario_name).resolve()
     if not (scenario_dir / "scenario.py").is_file():
@@ -336,7 +336,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False,
                 n_extras_only[k] = np.asarray(v)
             except (TypeError, ValueError):
                 pass
-        np.savez(scenario_dir / "trace_neuron.npz",
+        np.savez(scenario_dir / neuron_name,
                  t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
                  probes_um=probes_um, wall_s=w_n, **n_extras_only)
         print(f"NEURON-only run complete. V_m at tstop: {v_n[-1]:.3f} mV")
@@ -368,7 +368,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False,
 
     n_extras = _extras(n_out)
     f_extras = _extras(f_out)
-    np.savez(scenario_dir / "trace_neuron.npz",
+    np.savez(scenario_dir / neuron_name,
              t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
              probes_um=probes_um, wall_s=w_n, **n_extras)
     np.savez(scenario_dir / fem_name,
@@ -397,7 +397,7 @@ if __name__ == "__main__":
                              "the target trace without paying for a full "
                              "FEM pass.")
     parser.add_argument("--tag",
-                        help="Write trace_fem.<tag>.npz / overlay.<tag>.png "
+                        help="Write trace_{neuron,fem}.<tag>.npz / overlay.<tag>.png "
                              "instead of the default names, to keep variant "
                              "runs (e.g. solver settings) side by side.")
     args = parser.parse_args()
