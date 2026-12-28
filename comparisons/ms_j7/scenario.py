@@ -15,6 +15,7 @@ Run via ``python comparisons/runner.py ms_j7``.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -88,7 +89,23 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
         lines.append(f"st.amp = {amp_nA}")
     if delay_ms is not None:
         lines.append(f"st.del = {delay_ms}")
-    wrapper = CELLS_DIR / "_msj7_comparison_wrapper.hoc"
+    # The axon has no traced points. define_shape() (which the shim calls
+    # too) places it; without it NEURON's line-source V_e put every axon
+    # section at the origin. It starts the hillock at the soma center, so
+    # a 3D mesh buries all 10 µm of it.
+    # FEM_AXON_SHIFT_UM=11.3 slides the whole axon out along its axis (+y)
+    # to the soma surface, for both backends. Off by default.
+    shift = float(os.environ.get("FEM_AXON_SHIFT_UM", "0"))
+    lines.append("define_shape()")
+    if shift:
+        lines += [
+            "proc shift_axon() { local i",
+            "  for i = 0, n3d()-1 pt3dchange(i, x3d(i), y3d(i)+$1, z3d(i), diam3d(i))",
+            "}",
+            *(f'forsec "{n}" shift_axon({shift})' for n in ("hill", "iseg", "myelin", "node")),
+        ]
+    # Per-shift name: runs with different geometry may overlap in time.
+    wrapper = CELLS_DIR / f"_msj7_comparison_wrapper_{shift:g}.hoc"
     wrapper.write_text("\n".join(lines) + "\n")
     try:
         # Basename, not absolute path: demofig1.hoc's xopen("cells/j7.hoc")
