@@ -185,6 +185,7 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     import hashlib
     from fem_neuron.config import config as _fc
     h = hashlib.sha256()
+    h.update(b"joint-overlap-v1")
     for sec in spec.sections:
         h.update(sec.points_um.tobytes())
         h.update(sec.diameters_um.tobytes())
@@ -353,14 +354,25 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         n_sides = _fem_config.mesh.cross_section_n
         _phase(f"primitive_shape={primitive_shape!r}, n_sides={n_sides}")
         per_section_segment_tags: list[list[int]] = []
-        for sec_path in spec.sections:
+        for k, sec_path in enumerate(spec.sections):
             pts = sec_path.points_um
             diams = sec_path.diameters_um
             sec_tags: list[int] = []
             for i in range(pts.shape[0] - 1):
+                p0 = pts[i]
+                # Flat-capped primitives meeting at an angle touch only
+                # along a line, which OCC's fuse leaves as separate
+                # solids. Pull each segment's start back into whatever
+                # precedes it (previous segment, or the parent the
+                # section starts on) so joints overlap in volume.
+                if i > 0 or k > 0:
+                    axis = pts[i + 1] - p0
+                    L = float(np.linalg.norm(axis))
+                    if L > 0:
+                        p0 = p0 - axis / L * min(0.5 * float(diams[i]), 0.5 * L)
                 tag = add_segment_primitive(
                     gmsh,
-                    pts[i], pts[i + 1],
+                    p0, pts[i + 1],
                     float(diams[i]), float(diams[i + 1]),
                     primitive_shape=primitive_shape,
                     n_sides=n_sides,

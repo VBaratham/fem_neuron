@@ -1140,6 +1140,7 @@ class _HFacade:
         # at the cost of curvature detail (config.mesh.simplify_pt3d_polyline).
         simplify_pt3d = _fem_config.mesh.simplify_pt3d_polyline
         section_paths = []
+        meshed_pts: dict[int, np.ndarray] = {}
         for s in kept_sections:
             pt3d_list = extended_pt3d[id(s)]
             pts = np.asarray(
@@ -1154,6 +1155,7 @@ class _HFacade:
             if simplify_pt3d and pts.shape[0] > 2:
                 pts = np.stack([pts[0], pts[-1]])
                 diams = np.array([diams[0], diams[-1]])
+            meshed_pts[id(s)] = pts
             section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
         # Bridge close-disconnected ICS components when configured. For each
@@ -1170,23 +1172,12 @@ class _HFacade:
                 parent = s._parent_section
                 if parent is None or parent in dropped_set:
                     continue
-                if id(parent) not in extended_pt3d:
+                if id(parent) not in meshed_pts or len(meshed_pts[id(s)]) == 0:
                     continue
-                pt3d_self = extended_pt3d[id(s)]
-                if not pt3d_self:
-                    continue
-                head_self = np.array(pt3d_self[0][:3], dtype=np.float64)
-                # Parent's pt3d at parent_x — temporarily swap the parent's
-                # pt3d for its kept-extended polyline so _section_x_to_3d
-                # interpolates along the right polyline.
-                saved_pt3d = parent._pt3d
-                try:
-                    parent._pt3d = extended_pt3d[id(parent)]
-                    target_xyz = np.array(
-                        _section_x_to_3d(parent, s._parent_x), dtype=np.float64,
-                    )
-                finally:
-                    parent._pt3d = saved_pt3d
+                head_self = meshed_pts[id(s)][0]
+                # Attachment point on the parent's polyline *as meshed*
+                # (after simplify_pt3d_polyline), not its original pt3d.
+                target_xyz = _polyline_point(meshed_pts[id(parent)], s._parent_x)
                 gap = float(np.linalg.norm(target_xyz - head_self))
                 # Skip if already touching (no bridge needed) or gap is
                 # beyond the user's "consider this close" threshold.
@@ -1453,9 +1444,9 @@ def _apply_builtin_mech_params(sec: "_Section", mech_name: str, params: dict) ->
 
     HOC scripts set channel densities like ``g_pas = 0.0001`` or
     ``gnabar_na = 0.5`` per section. After parsing, ``params`` is a
-    flat dict of {param_name: value (scalar) | per-segment list}. We
-    only honour scalar values for now; non-uniform densities
-    (per-segment lists) silently use the first segment's value.
+    flat dict of {param_name: value (scalar) | per-segment list}.
+    Non-uniform per-segment values (e.g. Hay 2011's distance-dependent
+    Ih) are averaged over the section's segments.
 
     Built-ins (`pas`, `hh`) get their parameters stashed on
     section-level fields used by the legacy single-mech FEM dispatch
@@ -1521,9 +1512,11 @@ def _iclamp_section_index(clamp, kept_sections: list, *, verbose: bool = False) 
 
 
 def _scalar(v) -> float:
-    """If `v` is a list (per-segment values), return the first; else float(v)."""
+    """If `v` is a list of per-segment values, return their mean (membrane
+    tags are per section, so a section-level density that preserves the
+    section's total conductance is the best single value); else float(v)."""
     if isinstance(v, (list, tuple)):
-        return float(v[0]) if v else 0.0
+        return float(sum(v) / len(v)) if v else 0.0
     return float(v)
 
 
@@ -1617,6 +1610,18 @@ def _filter_to_init_kwargs(cls: type, candidates: dict) -> dict:
         )
     }
     return {k: v for k, v in candidates.items() if k in accepted}
+
+
+def _polyline_point(pts, x: float):
+    """Point at normalized arc length ``x`` ∈ [0, 1] along polyline ``pts``."""
+    import numpy as np
+    pts = np.asarray(pts, dtype=np.float64)
+    if pts.shape[0] == 1:
+        return pts[0]
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    if arc[-1] <= 0:
+        return pts[0]
+    return np.array([np.interp(x * arc[-1], arc, pts[:, k]) for k in range(3)])
 
 
 def _section_x_to_3d(sec, x: float) -> tuple[float, float, float]:
