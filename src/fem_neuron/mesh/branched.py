@@ -115,8 +115,7 @@ class BranchedMeshSpec:
     # input section gets its own membrane tag `TAG_MEMBRANE_BASE + i`
     # (i = 0, 1, …) — needed for per-section mechanism heterogeneity
     # (M&S-style HOC where soma has hh+pas, dendrites have pas only).
-    # Membrane facets are classified to their source section by closest
-    # centerline (centroid → polyline distance).
+    # Membrane surfaces go to the section whose own surface they lie on.
     per_section_tags: bool = False
     # Per-section mesh refinement: indices of sections (into ``sections``)
     # that should get a finer h_membrane override. Used for thin axon
@@ -340,10 +339,20 @@ def _remove_slivers(gmsh, q_min: float = 1e-3, max_passes: int = 5) -> tuple[int
     return n_before, n_after
 
 
-def _lift_slivers_in_file(msh_path: Path, cache_msh: Path | None) -> None:
-    """Run `_remove_slivers` on a written .msh (fresh or from the cache)
-    and save the result back to both, so cached meshes built before the
-    fix get repaired once."""
+def _n_sides() -> int:
+    """Polygon side count of the configured primitive (large = round)."""
+    from fem_neuron.config import config as _fc
+    if _fc.mesh.primitive_shape == "cylinder_cone":
+        return 10**6
+    return int(_fc.mesh.cross_section_n)
+
+
+def _postprocess_msh(
+    spec: BranchedMeshSpec, msh_path: Path, cache_msh: Path | None,
+) -> None:
+    """Lift slivers and assign per-section membrane tags on a written .msh
+    (fresh or from the cache), saving changes back to both, so meshes
+    cached before either fix get repaired once."""
     import shutil
     if not gmsh.isInitialized():
         gmsh.initialize()
@@ -356,7 +365,13 @@ def _lift_slivers_in_file(msh_path: Path, cache_msh: Path | None) -> None:
         if n_before:
             print(f"[branched mesh] near-flat tets (mean ratio < 1e-3): "
                   f"{n_before} → {n_after}", flush=True)
-        if n_after < n_before:
+        n_retagged = 0
+        if spec.per_section_tags:
+            n_retagged = _retag_membrane(gmsh, spec.sections, _n_sides())
+            if n_retagged:
+                print(f"[branched mesh] {n_retagged} membrane surfaces moved "
+                      f"to the section they lie on", flush=True)
+        if n_after < n_before or n_retagged:
             gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
             gmsh.write(str(msh_path))
             if cache_msh is not None and cache_msh.is_file():
@@ -455,7 +470,7 @@ def cylinder_branched_to_xdmf(spec: BranchedMeshSpec, out_stem: Path) -> Path:
                     f"[branched mesh cache STORE] {msh_path} → {cache_msh}",
                     flush=True,
                 )
-        _lift_slivers_in_file(msh_path, cache_msh)
+        _postprocess_msh(spec, msh_path, cache_msh)
     comm.Barrier()
     mesh, ct, ft = dolfinx.io.gmshio.read_from_msh(
         str(msh_path), MPI.COMM_WORLD, gdim=3,
@@ -707,8 +722,8 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         # tags or per-section refinement is requested. The bucket list
         # ``buckets[i]`` is the surfaces belonging to section i.
         if spec.per_section_tags or spec.refined_section_indices:
-            buckets = _classify_surfaces_by_centerline(
-                gmsh.model, mem_surfs, spec.sections,
+            buckets = _classify_surfaces(
+                gmsh.model, mem_surfs, spec.sections, _n_sides(),
             )
         else:
             buckets = []
@@ -805,57 +820,88 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         pass
 
 
-def _classify_surfaces_by_centerline(
-    gmsh_model, mem_surfs: list[int], sections: list,
-) -> list[list[int]]:
-    """Assign each membrane surface tag to its closest source section.
+def _distance_to_section_surface(
+    pts: np.ndarray, sec: SectionPath, n_sides: int,
+) -> np.ndarray:
+    """Distance (µm) from points (n, 3) to the surface of a section's
+    capped frusta. Zero anywhere between an ``n_sides`` polygon's apothem
+    and circumradius, so a prism's flat faces score 0 for their own
+    section."""
+    best = np.full(len(pts), np.inf)
+    d = sec.diameters_um
+    for k in range(len(sec.points_um) - 1):
+        a, axis = sec.points_um[k], sec.points_um[k + 1] - sec.points_um[k]
+        L = float(np.linalg.norm(axis))
+        if L < 1e-12:
+            continue
+        u = axis / L
+        t = (pts - a) @ u
+        r = np.linalg.norm(pts - a - t[:, None] * u, axis=1)
+        R = 0.5 * (d[k] + (d[k + 1] - d[k]) * np.clip(t / L, 0.0, 1.0))
+        apothem = R * np.cos(np.pi / n_sides)
+        radial = np.where(r > R, r - R, np.minimum(r - apothem, 0.0))
+        axial = np.maximum(-t, t - L)
+        inside = (radial <= 0) & (axial <= 0)
+        dist = np.where(
+            inside, np.minimum(-radial, -axial),
+            np.hypot(np.maximum(radial, 0.0), np.maximum(axial, 0.0)),
+        )
+        best = np.minimum(best, dist)
+    return best
 
-    For each surface we approximate the centroid via its bounding-box
-    midpoint (gmsh OCC has no cheap exact-centroid query, and BB
-    midpoint is good enough for cylinders aligned with their
-    centerline). For each section we measure the closest distance from
-    that centroid to the section's polyline. The section that wins is
-    the one the surface belongs to.
 
-    Returns a list `buckets` where `buckets[i]` is the list of surface
-    tags assigned to section `i`. Branch-point surfaces (a small
-    fraction) get assigned somewhat arbitrarily to whichever section's
-    centerline is geometrically closest — biologically reasonable for
-    the bulk-membrane sections we care about.
+def _closest_section(
+    pts: np.ndarray, weights: np.ndarray, sections: list, n_sides: int,
+) -> int:
+    """Section whose own surface lies closest, on average, to ``pts``.
+
+    Comparing centerlines instead handed most of a soma to its children
+    whenever their paths start inside it: on M&S j7 the soma kept 27% of
+    its membrane, and 128 µm² of it got the hillock's and initial
+    segment's Na density.
     """
+    scores = [
+        float(np.average(_distance_to_section_surface(pts, sec, n_sides), weights=weights))
+        for sec in sections
+    ]
+    return int(np.argmin(scores))
+
+
+def _classify_surfaces(gmsh_model, mem_surfs: list[int], sections: list, n_sides: int,
+                       ) -> list[list[int]]:
+    """``buckets[i]`` = the CAD membrane surfaces belonging to section i,
+    judged from points sampled along each surface's boundary curves."""
     buckets: list[list[int]] = [[] for _ in sections]
-    for surf_tag in mem_surfs:
-        bb = gmsh_model.getBoundingBox(2, surf_tag)
-        centroid = np.array([
-            (bb[0] + bb[3]) / 2,
-            (bb[1] + bb[4]) / 2,
-            (bb[2] + bb[5]) / 2,
-        ])
-        best_i, best_d = 0, float("inf")
-        for i, sec in enumerate(sections):
-            d = _distance_point_to_polyline(centroid, sec.points_um)
-            if d < best_d:
-                best_i, best_d = i, d
-        buckets[best_i].append(surf_tag)
+    for surf in mem_surfs:
+        pts = []
+        for _, c in gmsh_model.getBoundary([(2, surf)], oriented=False):
+            lo, hi = gmsh_model.getParametrizationBounds(1, c)
+            pts.append(gmsh_model.getValue(1, c, np.linspace(lo[0], hi[0], 5)))
+        pts = np.concatenate(pts).reshape(-1, 3)
+        buckets[_closest_section(pts, np.ones(len(pts)), sections, n_sides)].append(surf)
     return buckets
 
 
-def _distance_point_to_polyline(p: np.ndarray, polyline: np.ndarray) -> float:
-    """Min distance from `p` to a 3D polyline (sequence of pt3d points)."""
-    if polyline.shape[0] < 2:
-        return float(np.linalg.norm(p - polyline[0]))
-    min_d = float("inf")
-    for j in range(polyline.shape[0] - 1):
-        a, b = polyline[j], polyline[j + 1]
-        ab = b - a
-        ap = p - a
-        L2 = float(ab @ ab)
-        if L2 < 1e-12:
-            d = float(np.linalg.norm(ap))
-        else:
-            t = np.clip(float(ap @ ab) / L2, 0.0, 1.0)
-            closest = a + t * ab
-            d = float(np.linalg.norm(p - closest))
-        if d < min_d:
-            min_d = d
-    return min_d
+def _retag_membrane(gmsh, sections: list, n_sides: int) -> int:
+    """Reassign per-section membrane tags on a meshed model, scoring each
+    surface by its triangles. Returns how many surfaces changed section."""
+    ntags, coords, _ = gmsh.model.mesh.getNodes()
+    xyz = np.zeros((int(ntags.max()) + 1, 3))
+    xyz[ntags.astype(np.int64)] = coords.reshape(-1, 3)
+    old = {
+        int(e): p for _, p in gmsh.model.getPhysicalGroups(2) if p >= TAG_MEMBRANE_BASE
+        for e in gmsh.model.getEntitiesForPhysicalGroup(2, p)
+    }
+    new = {}
+    for e in old:
+        tri = xyz[gmsh.model.mesh.getElementsByType(2, e)[1].astype(np.int64).reshape(-1, 3)]
+        area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+        new[e] = TAG_MEMBRANE_BASE + _closest_section(
+            tri.mean(axis=1), area + 1e-30, sections, n_sides)
+    changed = sum(new[e] != old[e] for e in old)
+    if changed:
+        gmsh.model.removePhysicalGroups([(2, p) for p in set(old.values())])
+        for p in sorted(set(new.values())):
+            gmsh.model.addPhysicalGroup(2, [e for e in new if new[e] == p], p)
+    return changed
+
