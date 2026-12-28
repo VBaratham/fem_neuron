@@ -2,7 +2,13 @@
 
 This is our working reference for the math we're discretizing. Cite when in doubt; update when we change something.
 
-> **Status (2026-04-25):** This doc currently describes pure EMI (V_i, V_e only). We have decided to go with **KNP-EMI** (adds per-ion drift-diffusion concentration fields in both domains, coupled to the potential via the Nernst-Planck flux). The plan is to **adopt the formulation used in `hherlyng/knp-emi-cgx`** rather than re-derive it from scratch. This doc will be updated to mirror their formulation once we've vendored the code (task #11). Until then, treat the math below as the *pure-EMI subset* — correct for the limit where concentrations are static (which is what NEURON does by default).
+> **Status:** fem_neuron solves **KNP-EMI** using the formulation in the
+> vendored `hherlyng/knp-emi-cgx` (`src/fem_neuron/_vendor/cgx/`):
+> per-ion Nernst–Planck concentration fields in both domains coupled to
+> the potentials. The math below is the *pure-EMI subset* (static
+> concentrations, which is what NEURON assumes); it is the right mental
+> model for the potentials. The time discretization section describes
+> what the code actually does.
 
 ## Domains
 
@@ -49,20 +55,40 @@ Boundary conditions:
 
 ## Time discretization
 
-Operator-split, mirroring NEURON's staggered scheme. At step n → n+1:
+Implicit Euler for the potentials and concentrations, with the channel
+gates operator-split. At step n → n+1 (`_validation/recording.py`):
 
-1. **Channel ODE update** (explicit, on Γ, using v^n):
-       s^{n+1} = s^n + Δt · f(v^n, s^n)        (Forward Euler — sufficient for v0; later: Rush–Larsen for HH-like channels.)
+1. **Gate update** on Γ from V^n: each mechanism's
+   `update_gating_variables()` advances its STATEs by dt. Codegen turns
+   `cnexp` DERIVATIVE blocks into closed-form Rush–Larsen updates (exact
+   for frozen V); other blocks use forward Euler substeps. Under
+   per-section dispatch each instance advances only the membrane DOFs it
+   owns (`_codegen/runtime.py:owned_dofs`).
 
-2. **Compute I_ion at v^n with s^{n+1}**:
-       I_ion^{n+½} = I_ion(v^n, s^{n+1})
+2. **Linearized-implicit PDE solve** for (c, u_i, u_e)^{n+1}, with the
+   membrane current written as
 
-3. **Implicit FEM solve for u_i^{n+1}, u_e^{n+1}** with the membrane condition discretized as
-       I_m^{n+½} = C_m (v^{n+1} − v^n)/Δt + I_ion^{n+½}
-   
-   Substituting v^{n+1} = u_i^{n+1} − u_e^{n+1} on Γ gives a linear system in (u_i, u_e).
+       I_m = C_m (V^{n+1} − V^n)/Δt + I_ion(V^n, s^{n+1}) + g(s^{n+1}) (V^{n+1} − V^n)
 
-This is **semi-implicit Crank–Nicolson-ish** — fully implicit on the linear membrane capacitance and FEM solve, explicit on the (nonlinear) channel currents. NEURON does essentially this with a Hines matrix for the cable equation; we do it with a coupled-domain FEM matrix.
+   i.e. I_ion linearized about V^n using the channel conductance
+   g = ∂I_ion/∂V (`solver.cn_implicit_g`, on by default). Without the
+   g-term the scheme is explicit in the channel current and unstable once
+   dt·g/C_m ≳ 2 — e.g. M&S initial-segment Na (3 S/cm²) at dt = 25 µs.
+   The g-term sits in the matrix; when the matrix is reused across steps
+   (`solver.reassemble_lhs_every`), g is read from a gate snapshot taken
+   at the last assembly so the step stays consistent, but conductance
+   that opens between assemblies is then explicit again — a fixed stride
+   of 5 diverged at AP onset on j7. `solver.reassemble_lhs_dv_mV`
+   reassembles whenever V moves.
+
+This is first order in time, like NEURON's default backward-Euler
+integrator (`secondorder = 0`), but NEURON evaluates the gates on a grid
+staggered by dt/2 from V, whereas here they are advanced from V^n
+before the solve. The ~0.1–1 ms spike-time lag in the comparisons has
+not been attributed yet; this lag and the 3D-vs-cable differences are
+the candidates. Standard EMI alternatives (e.g. Godunov/Strang splitting
+where the ODE step advances V and the gates together) are discussed in
+the cardiac EMI literature.
 
 ## Weak form
 

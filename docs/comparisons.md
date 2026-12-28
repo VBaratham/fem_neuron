@@ -2,36 +2,48 @@
 
 Each plot below runs the same `run(h)` function once with `from neuron
 import h` and once with `from fem_neuron import h`, and overlays both
-**V_m** at the recording site (top panel) and **V_e** at two ECS probes
-(bottom panel). Each scenario lives in `comparisons/<name>/scenario.py`;
+**V_m** at the recording site (top panel) and **V_e** at ECS probes
+(bottom panels). Each scenario lives in `comparisons/<name>/scenario.py`;
 the shared driver is `comparisons/runner.py`:
 
 ```bash
 python comparisons/runner.py passive_cylinder
-python comparisons/runner.py hh_cylinder
-python comparisons/runner.py ms_j7
+python comparisons/runner.py ms_j7_diag
+python comparisons/runner.py ms_j7_diag --tag adaptive   # variant run kept side by side
+python comparisons/runner.py ms_j7_diag --replot         # re-plot from saved traces
 ```
 
-V_e on the NEURON side is the Holt-Koch line-source approximation
+V_e on the NEURON side is the Holt-Koch line-source approximation (LSA)
 applied to per-segment `i_membrane_`; on the fem_neuron side it's the
-solver's `phi_e` snapped to the nearest ECS DOF. Both end up in µV.
+solver's `phi_e` snapped to the nearest ECS DOF. Both are in µV.
 
 These plots get regenerated as the simulator improves; the gap between
-the two traces is the headline regression metric.
+the two traces is the headline regression metric. All plots on this
+page were regenerated on 2026-12-28 after the per-section codegen fix
+(see the README's "Note on older results").
+
+| Scenario | Geometry | V_m agreement |
+|---|---|---|
+| `passive_cylinder` | 1000 × 10 µm passive cable | shape and τ match; steady state +5 mV (IClamp focality, below) |
+| `two_section` | fat soma + thin axon, passive | axon V_m within ~1.3 mV after 4 ms |
+| `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
+| `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
+| `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | see plot |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57 mV, ~0.1 ms after NEURON |
+| `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | run pending |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
 
 > **IClamp note:** the FEM IClamp delivers current as a localised
 > `f_phi_i` volumetric source in a small ICS region around the IClamp's
 > 3D position. NEURON's IClamp by contrast attaches to a *segment* of
 > length `L/nseg` and the cable equation distributes the same current
-> across that segment. So expect a small V_m offset (a few mV on thin
-> cables) — the FEM 3D physics with a point-like injection is more
+> across that segment. So expect a V_m offset of a few mV at the
+> injection site on thin cables — the FEM point-like injection is more
 > concentrated than NEURON's segment-discretised cable.
 
 ## passive_cylinder
 
 1000 µm × 10 µm passive cable, 0.5 nA step at the midpoint.
-
-[`comparisons/passive_cylinder/scenario.py`](../comparisons/passive_cylinder/scenario.py)
 
 ![passive_cylinder overlay](../comparisons/passive_cylinder/overlay.png)
 
@@ -42,8 +54,21 @@ the two traces is the headline regression metric.
 > bulk_source delivers the same total current into a much smaller
 > 3D region (~10 µm sphere around the inj point). Same total
 > current, more spatially concentrated → higher V_m at the inj
-> point. Both backends are internally consistent, just different
-> spatial discretizations of "current at a node."
+> point.
+
+## two_section
+
+20 µm soma joined end-to-axis to a 500 × 2 µm axon, passive, 0.1 nA at
+the soma; V_m at axon(0.5). Isolates the branched mesher's section
+junction from any channel physics.
+
+![two_section overlay](../comparisons/two_section/overlay.png)
+
+## hh_single
+
+Single HH compartment, 0.4 nA step.
+
+![hh_single overlay](../comparisons/hh_single/overlay.png)
 
 ## hh_cylinder
 
@@ -52,17 +77,45 @@ pulse at sec(0) triggers an AP that propagates to the middle. As the
 AP wavefront passes the recording site, the V_e probe sees the classic
 biphasic dipole (Na sink leading, K source trailing).
 
-[`comparisons/hh_cylinder/scenario.py`](../comparisons/hh_cylinder/scenario.py)
-
 ![hh_cylinder overlay](../comparisons/hh_cylinder/overlay.png)
+
+## ms_iseg_cylinder
+
+100 µm × 2 µm cylinder with the Mainen & Sejnowski `na`, `kv` and `pas`
+mechanisms at the paper's initial-segment densities (gNa = 30000,
+gKv = 2000 pS/µm²), 37 °C, 1 nA × 1 ms. Exercises the codegen-translated
+M&S channels without j7's morphology.
+
+![ms_iseg_cylinder overlay](../comparisons/ms_iseg_cylinder/overlay.png)
+
+## ms_j7_diag
+
+Mainen & Sejnowski 1996 layer-4 spiny stellate (cell `j7`, 87 sections
+after merging sub-resolution nodes, HOC-loaded via `demofig1.hoc`), all
+six M&S channels through codegen. 1 nA step at the soma from t = 1 ms.
+Cell files aren't redistributed — run `python comparisons/ms_j7/setup.py`
+once to fetch ModelDB 2488 and compile the mechanisms.
+
+![ms_j7_diag overlay](../comparisons/ms_j7_diag/overlay.png)
+
+`diag_compare.py` overlays V_m at three sites plus the Na/Kv gates at the
+initial segment and [Ca]_i, NEURON vs FEM:
+
+![ms_j7_diag variable-by-variable](../comparisons/ms_j7_diag/diag_compare.png)
 
 ## ms_j7
 
-Mainen & Sejnowski 1996 layer-4 spiny stellate (cell `j7`, 81 sections,
-1537 pt3d points), `fig1b` protocol. Cell files aren't redistributed in
-this repo — run `python comparisons/ms_j7/setup.py` once to fetch ModelDB
-2488 and compile its NMODL mechanisms.
+The paper's fig1b protocol on the same cell: 0.07 nA at the soma from
+t = 5 ms. NEURON fires its first AP at t ≈ 29 ms.
 
-[`comparisons/ms_j7/scenario.py`](../comparisons/ms_j7/scenario.py)
+*Run pending.*
 
-![ms_j7 overlay](../comparisons/ms_j7/overlay.png)
+## hay2011
+
+Hay et al. 2011 layer-5b pyramidal cell (cell1, biophys3; ModelDB
+139653), built by Hay's own template through Import3d — axon replaced by
+two 30 µm stubs, 196 sections — with all of its BBP-style channels
+through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
+`python comparisons/hay2011/setup.py`.
+
+*Run pending.*

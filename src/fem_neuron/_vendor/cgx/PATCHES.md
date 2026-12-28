@@ -70,7 +70,7 @@ still produces the upstream behavior.
 - **Line ~1097** — `use_implicit_g_LHS` flag. When True, V-gated
   channel conductances `g(gates)` from each ionic model's
   `_eval_g_for_ion` are placed on the bilinear form's diagonal at
-  membrane DOFs as `dt*g*V_{n+1}`. This matches NEURON's CN scheme
+  membrane DOFs as `dt*g*V_{n+1}`. This mirrors NEURON putting each channel's di/dv in its matrix
   (linearized-implicit channel conductance) and prevents the
   explicit-on-V_n treatment from diverging at AP threshold for
   HH-style channels at vanilla densities. Toggled via

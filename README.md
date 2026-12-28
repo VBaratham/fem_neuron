@@ -38,37 +38,42 @@ a normal NEURON Python script; the simulation runs on FEM under the hood.
 
 ## Status — what works, what doesn't
 
-**fem_neuron is research-quality and works well on simplified geometries
-(single cylinders, two-section cables, simple Y-junctions). It does NOT
-yet work on realistic morphologies reconstructed from pt3d-traced cells.**
+**fem_neuron is research-quality.** It matches NEURON on simplified
+geometries, and as of December 2026 a realistic pt3d-reconstructed cell
+(Mainen & Sejnowski 1996 L4 stellate, 87 sections, paper channel
+densities) fires an action potential that tracks NEURON's. Larger
+BBP-style cells (Hay et al. 2011 L5 pyramidal) are the current frontier.
+Side-by-side plots for every scenario are in
+[`docs/comparisons.md`](docs/comparisons.md).
 
 ### Works
 
 | Scenario | Result |
 |---|---|
-| Passive cylinder | V_m at sec(0) matches NEURON within 0.3 mV (graded mesh + 2 mm box) |
-| Single-section HH | Action potential peaks/AHP match NEURON to ~2-3 mV with reversal potentials aligned |
+| Passive cylinder | V_m matches NEURON within 0.3 mV with a graded mesh, 2 mm box and a segment-wide current source; with the default point-like IClamp the steady state sits ~5 mV above NEURON (more focal injection, see `docs/comparisons.md`) |
+| Single-compartment HH | AP peak (+38 mV) and AHP match NEURON; spike ~1 ms later |
+| HH cable | AP propagates; V_e shows the biphasic dipole, tracking LSA |
 | FEM-direct V_e validation | LSA on FEM i_mem and LSA on NEURON i_mem agree within 5–7% across r=6 µm to 900 µm |
 | Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
 | Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
-| NMODL → Python codegen | `fem_nrnivmodl` parses standard `.mod` files (HH, passive, etc.); validated end-to-end on hh.mod |
+| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: AP at the initial segment peaks at +57 mV (NEURON +57 mV) ~0.1 ms after NEURON; Na/K gates and [Ca]_i follow NEURON's trajectories |
+| NMODL → Python codegen | `fem_nrnivmodl` translates HH, M&S 1996 and all 13 Hay 2011 / BBP-style `.mod` files (Q10 `tadj` factors, Ca currents, NONSPECIFIC currents such as Ih, ion-concentration STATEs such as CaDynamics_E2) |
 
-### Does NOT work yet
+### Open problems
 
-| Scenario | Symptom | Diagnosis |
-|---|---|---|
-| Realistic cells from pt3d morphology (Mainen–Sejnowski 1996, BBP cells) | AP fails to fire; V_iseg-V_soma transient gradient up to 25 mV that takes ms to equilibrate | The boolean-fuse mesher (chain of polygonal-prism primitives + gmsh OCC fuse) leaves internal interfaces between sections that don't transmit charge fast enough for the cable equation to behave NEURON-like. Refining h_membrane doesn't fix it (verified empirically). |
+| Scenario | Status |
+|---|---|
+| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets); FEM vs NEURON comparison in progress |
+| Spike timing | FEM spikes run ~0.1–1 ms late vs NEURON (first-order implicit-Euler step with the gates operator-split from the potential solve) |
+| Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |
+| Cost | j7 takes ~35 s per 25 µs step with the MUMPS direct solver (see "How fast is it?") |
 
-The honest takeaway: **realistic, pt3d-reconstructed neurons are
-currently too difficult to mesh at adequate quality** for the FEM
-solve to match NEURON's compartmental cable physics. This is the
-core open problem; the rest of the stack (HH integration, codegen,
-LSA-vs-FEM validation, V_e accuracy on simple geometries) works.
-
-A skeleton-based generalized-cylinder mesher — defining one
-continuous tube along the cell's pt3d skeleton with smooth diameter
-interpolation, no boolean-fuse junction artifacts — would likely
-solve this, but is substantial future work.
+**Note on older results.** Before December 2026, every multi-section
+cell with per-section mechanisms advanced all channel gates once per
+*section* per step, and the generated currents omitted Q10 `tadj`
+factors and Ca currents. That — not the mesher or the time-stepping
+scheme, as earlier versions of this README claimed — is why realistic
+cells failed to fire.
 
 ## Install
 
@@ -158,10 +163,12 @@ h.finitialize(-65.0)
 h.continuerun(20.0)
 ```
 
-For full FEM-vs-NEURON comparison drivers, see `comparisons/hh_single/`
-(HH single compartment), `comparisons/hh_cylinder/` (HH cable),
-`comparisons/passive_cylinder/` (passive), and
-`comparisons/two_section/` (two-section cable). Run any with:
+For full FEM-vs-NEURON comparison drivers, see `comparisons/`:
+`passive_cylinder`, `two_section`, `hh_single`, `hh_cylinder`,
+`ms_iseg_cylinder` (M&S channels on a cylinder), `ms_j7` / `ms_j7_diag`
+(M&S 1996 reconstructed cell) and `hay2011` (Hay 2011 L5 pyramidal).
+The realistic-cell scenarios fetch their models from ModelDB with a
+one-off `python comparisons/<name>/setup.py`. Run any with:
 
 ```bash
 python comparisons/runner.py <scenario_name>
@@ -169,10 +176,20 @@ python comparisons/runner.py <scenario_name>
 
 ## How fast is it?
 
-Slow by NEURON standards. A 60 ms passive-cylinder simulation
-(1000 µm × 10 µm cable) takes minutes-to-tens-of-minutes versus
-sub-second in NEURON — that's the cost of 3D EMI vs 1D cable. The
-project's value is V_e accuracy on simplified geometries, not speed.
+Slow by NEURON standards — that's the cost of 3D EMI vs a 1D cable.
+Single-process wall times on an 8-core laptop (dt = 25 µs):
+
+| Scenario | Simulated | NEURON | fem_neuron |
+|---|---|---|---|
+| Passive cylinder | 50 ms | 14 ms | 49 min |
+| HH single compartment | 30 ms | 14 ms | 64 min |
+| M&S j7 (87 sections, ~30K vertices) | 5 ms | 44 ms | 2.0 h |
+
+For active cells the LHS matrix must be reassembled (and MUMPS
+refactored) whenever the gating conductances move. Reusing it on a
+fixed stride diverges at AP onset; `solver.reassemble_lhs_dv_mV`
+reuses it only while the membrane is quiet (see
+[`docs/configuration.md`](docs/configuration.md)).
 
 ## Configuration
 
@@ -184,11 +201,12 @@ The most-relevant ones:
   False; True is needed for cells with >10 sections to avoid
   iterative-solver convergence failures).
 - `solver.cn_implicit_g` — linearized-implicit channel-conductance LHS
-  term, matching NEURON's CN scheme. Default True; required for
+  term (NEURON likewise puts each channel's di/dv in its matrix). Default True; required for
   HH-style channels at vanilla densities.
 - `bio.axial_conductivity_scale` — multiplier on ion diffusion
   coefficients (D_Na, D_K, D_Cl). cgx's textbook D values give
-  σ_i ≈ 1 S/m; ~0.65 matches NEURON's Ra=150 Ω·cm.
+  σ_i ≈ 1 S/m (≈ NEURON's Ra=100 Ω·cm); 0.53 matches Ra=150 Ω·cm on the
+  two-section calibration.
 - `mesh.ecs_pad_um` — outer ECS box padding around the cell. Smaller
   is faster but biases V_e via Dirichlet boundary; ≥ 5× outer probe
   radius is the rule of thumb.
@@ -209,7 +227,6 @@ The most-relevant ones:
 - GUI tools, `cvode`, bit-for-bit RNG reproduction
 - Full HOC interpreter at runtime (we use real NEURON as the parser internally — invisible to users)
 - Large network simulations — physically out-of-reach with full 3D EMI
-- Realistic-cell V_m matching to NEURON — see "Status" above
 
 ## License
 
