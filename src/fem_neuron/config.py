@@ -371,14 +371,14 @@ class SolverConfig(_OptionGroup):
 class BioConfig(_OptionGroup):
     """Biophysics modeling-philosophy options. See ``docs/configuration.md`` §B."""
 
-    # Multiplier applied to ALL ion diffusion coefficients (D_Na, D_K,
-    # D_Cl) right after problem construction. cgx ships textbook free-
+    # Multiplier applied to the INTRACELLULAR ion diffusion coefficients
+    # (D_Na, D_K, D_Cl) right after problem construction. cgx ships textbook free-
     # water D values (D_K=1.96e-9 m²/s etc.), which give ICS σ_i ≈ 1
     # S/m. Real cytoplasm has effective D ~0.4-0.6× free water due to
     # macromolecular crowding and tortuosity (Kushmerick & Podolsky
     # 1969; Mastro et al. 1984). NEURON's empirical Ra=150 Ω·cm
-    # corresponds to σ_i = 0.667 S/m → setting this to ~0.65 matches
-    # NEURON's effective axial impedance. Default 1.0 = leave cgx D's
+    # corresponds to σ_i = 0.667 S/m; matching NEURON's cable gradient
+    # empirically takes 0.53 (0.80 for Ra=100). Default 1.0 = leave cgx D's
     # untouched.
     axial_conductivity_scale: float = 1.0
     reversal_source: str = "mechanism"
@@ -409,9 +409,10 @@ class BioConfig(_OptionGroup):
             "'off' (default): use the meshed area."
         ),
         "axial_conductivity_scale": (
-            "Multiplier on all ion diffusion coefficients (D_Na, D_K, "
-            "D_Cl). Reducing scales σ_i down; ~0.65 matches NEURON's "
-            "Ra=150 Ω·cm. Also slows ionic mass transport — for short "
+            "Multiplier on the intracellular ion diffusion coefficients "
+            "(D_Na, D_K, D_Cl), hence on σ_i; the ECS keeps cgx's values. "
+            "Calibrated against NEURON: 0.53 for Ra=150 Ω·cm, 0.80 for "
+            "Ra=100 (i.e. 80/Ra). Also slows ionic mass transport — for short "
             "simulations (M&S 40 ms diagnostics) this is fine; for "
             "long ion-homeostasis runs keep at 1.0."
         ),

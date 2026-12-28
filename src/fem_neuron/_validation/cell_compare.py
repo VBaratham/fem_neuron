@@ -430,16 +430,17 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
     # Ra. cgx defaults give σ_i ≈ 1 S/m (textbook free-water D's);
     # NEURON's typical Ra=150 Ω·cm corresponds to σ_i = 0.667 S/m,
     # which is close to the empirical effective D in cytoplasm
-    # (~0.4-0.6× bulk water). Same scale applied to all three ion
-    # species and to both ICS (Di) and ECS (De) — cgx's ion dict
-    # binds Di and De to the same Constant.
+    # (~0.4-0.6× bulk water). ICS only: cgx binds Di and De to the same
+    # Constant, so the ECS gets its own unscaled one (scaling it too
+    # inflated V_e by 1/scale).
     _D_scale = float(_fem_config.bio.axial_conductivity_scale)
     if _D_scale != 1.0:
-        for _D_attr in ("D_Na", "D_K", "D_Cl"):
-            _D = getattr(problem, _D_attr, None)
-            if _D is not None:
-                _D.value = float(_D.value) * _D_scale
-        print(f"[axial conductivity] scaled D_Na/D_K/D_Cl by {_D_scale:.3f}")
+        for _ion in problem.ion_list:
+            _D0 = float(_ion["Di"].value)
+            _ion["De"] = dolfinx.fem.Constant(problem.mesh, dolfinx.default_scalar_type(_D0))
+            _ion["Di"] = dolfinx.fem.Constant(
+                problem.mesh, dolfinx.default_scalar_type(_D0 * _D_scale))
+        print(f"[axial conductivity] scaled intracellular D by {_D_scale:.3f}")
     # Per-step LHS reuse — when scenario fields are at the legacy
     # defaults (False / 1), fall back to config.solver.* so users
     # can opt in via the global lever.

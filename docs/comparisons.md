@@ -37,7 +37,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | axon at the soma surface, soma area matched: iseg AP +60 vs +57 mV, 0.30 ms late; soma peak +33 vs +38 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | run pending |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (axial conductivity 25% too high; rerun in progress) |
 
 > **IClamp note:** the FEM IClamp delivers current as a localised
 > `f_phi_i` volumetric source in a small ICS region around the IClamp's
@@ -174,8 +174,10 @@ more current moves NEURON's spike by the same 3 ms. NEURON's own time-step
 error is small here (0.15 ms between dt = 25 and 5 µs).
 
 Open items: the FEM soma peak is 5.5 mV low, the initial segment's AHP
-stops near −66 mV instead of −74 mV, and V_e around the spike is 1.8× the
-line-source value at 20 µm (2.1× at 100 µm). `fig1b_compare.py` makes the
+stops near −66 mV instead of −74 mV. V_e around the spike is 1.8× the
+line-source value at 20 µm (2.1× at 100 µm) because
+`axial_conductivity_scale` = 0.53 was also applied to the extracellular
+space (1/0.53 = 1.9); fixed since, rerun pending. `fig1b_compare.py` makes the
 figure; the NEURON traces for it run to 45 ms.
 
 ## hay2011
@@ -186,4 +188,14 @@ two 30 µm stubs, 196 sections — with all of its BBP-style channels
 through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 `python comparisons/hay2011/setup.py`.
 
-*Run pending.*
+The first full run fires one AP like NEURON: soma peak +38.0 mV @ 6.05 ms
+vs +39.5 @ 5.58, and an apical depolarisation (504 µm from the soma) to
+−12.5 mV vs −25.0. Both differences come from the intracellular
+conductivity, which was left unscaled. NEURON with Ra × 0.8 reproduces the
+FEM (+37.8 mV @ 6.08 ms, apical −13.8 mV), and 0.80 is also what j7's
+calibrated 0.53 at Ra = 150 gives for Hay's Ra = 100. Averaging channel
+densities per section moves the apical peak by under 1 mV and the soma's
+end caps move the spike 0.05 ms earlier. A rerun at 0.80 is in progress.
+
+The calibration implies an unscaled conductivity of about 1.25 S/m; cgx's
+ion constants give 1.05. The other ~20% is unexplained.

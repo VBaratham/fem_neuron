@@ -39,10 +39,14 @@ META = {
     "stim_dur_ms": STIM_DUR_MS,
     "v_e_t_radii_um": (40.0, 100.0),
     "fem_config": {
-        "solver": {"direct_solver": True},
-        # NEURON Ra=100 Ω·cm (σ_i=1 S/m) is ~cgx's free-water value.
+        # Reassemble the matrix only when V_m has moved > 1 mV.
+        "solver": {"direct_solver": True,
+                   "reassemble_lhs_every": 1000, "reassemble_lhs_dv_mV": 1.0},
+        # Ra=100 Ω·cm: j7's calibrated 0.53 at Ra=150 scales to 0.80. The
+        # mesh counts the soma's end caps; NEURON doesn't.
         # Hay's HOC sets ek=-85, ena=50; use them as NEURON does.
-        "bio": {"axial_conductivity_scale": 1.0, "reversal_source": "nmodl_assigned"},
+        "bio": {"axial_conductivity_scale": 0.80, "reversal_source": "nmodl_assigned",
+                "match_membrane_area": "soma"},
         "mesh": {
             "primitive_shape": "polygonal_prism",
             "simplify_pt3d_polyline": True,
