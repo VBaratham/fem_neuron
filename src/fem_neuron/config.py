@@ -256,6 +256,7 @@ class SolverConfig(_OptionGroup):
     direct_solver: bool = False
     reassemble_lhs_every: int = 1
     reuse_lhs_matrix: bool = False
+    reassemble_lhs_dv_mV: float = 0.0
     ksp_nonzero_initial_guess: bool = True
     iclamp_method: str = "bulk_source"
     iclamp_inj_radius_um: float = 0.0  # 0 = use shim's `max(2, sec.diam)` heuristic
@@ -298,6 +299,14 @@ class SolverConfig(_OptionGroup):
             "Same cn_implicit_g caveat as reassemble_lhs_every. "
             "False (default) honors reassemble_lhs_every."
         ),
+        "reassemble_lhs_dv_mV": (
+            "Adaptive override for reassemble_lhs_every / reuse_lhs_matrix: "
+            "also reassemble whenever any membrane V_m has moved more than "
+            "this many mV since the last assembly, so a stale matrix is "
+            "only reused while the membrane is quiet. Needed for active "
+            "cells: a fixed stride of 5 blew up at AP onset on M&S j7. "
+            "0 (default) disables."
+        ),
         "ksp_nonzero_initial_guess": (
             "KSP warm-start — feed previous step's solution as initial "
             "guess to the next step's KSP solve. Drops iterations "
@@ -327,7 +336,7 @@ class SolverConfig(_OptionGroup):
         ),
         "cn_implicit_g": (
             "Linearized-implicit channel-conductance term on the LHS, "
-            "matching NEURON's Crank-Nicolson scheme. When True "
+            "the analogue of NEURON putting each channel's di/dv in its matrix. When True "
             "(default), V-gated channel conductances ``g(gates)`` "
             "from each model's ``_eval_g_for_ion`` method are placed "
             "on the bilinear form's diagonal at membrane DOFs as "

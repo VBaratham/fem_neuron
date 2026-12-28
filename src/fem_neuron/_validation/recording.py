@@ -293,6 +293,19 @@ class _RecordingSolverKNPEMI:
             prob._reuse_lhs_matrix = False
             prob._reassemble_lhs_every = 1
 
+        from fem_neuron.config import config as _fem_config
+        dv_trigger_V = float(_fem_config.solver.reassemble_lhs_dv_mV) * 1e-3
+        membrane_dofs = None
+        v_at_assembly = None
+        if dv_trigger_V > 0:
+            from CGx.utils.misc import flatten_list
+            fdim = p.mesh.topology.dim - 1
+            facets = p.boundaries.indices[
+                np.isin(p.boundaries.values, flatten_list([p.gamma_tags]))
+            ]
+            membrane_dofs = dfx.fem.locate_dofs_topological(p.V, fdim, facets)
+        n_lhs_assemblies = 0
+
         # Progress reporter: print at start, ~10 times during, and at end.
         # Includes step/total, sim time, wall-time elapsed, ETA, and the
         # current V_m at the first sample DOF (proxy for "is it doing
@@ -375,7 +388,13 @@ class _RecordingSolverKNPEMI:
                 lhs_now = (i == 1) or (i % reasm_every == 1)
             else:
                 lhs_now = True
+            if not lhs_now and membrane_dofs is not None:
+                v_now = p.phi_m_prev.x.array[membrane_dofs]
+                lhs_now = float(np.max(np.abs(v_now - v_at_assembly))) > dv_trigger_V
             if lhs_now:
+                n_lhs_assemblies += 1
+                if membrane_dofs is not None:
+                    v_at_assembly = p.phi_m_prev.x.array[membrane_dofs].copy()
                 for model in p.ionic_models:
                     if hasattr(model, "sync_lhs_state"):
                         model.sync_lhs_state()
@@ -489,7 +508,8 @@ class _RecordingSolverKNPEMI:
                     f"{pt['post']:7.2f}s  ({100*pt['post']/total:4.1f}%)\n"
                     f"  recorder: {pt['record']/n:6.3f}s  "
                     f"{pt['record']:7.2f}s  ({100*pt['record']/total:4.1f}%)\n"
-                    f"  ksp avg iters: {pt['ksp_iters_total']/n:.1f}",
+                    f"  ksp avg iters: {pt['ksp_iters_total']/n:.1f}\n"
+                    f"  LHS assemblies: {n_lhs_assemblies}/{n}",
                     flush=True,
                 )
 

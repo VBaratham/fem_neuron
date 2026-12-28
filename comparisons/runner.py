@@ -90,6 +90,7 @@ def _plot_overlay(
     t_n, v_n, v_e_n, w_n,
     t_f, v_f, v_e_f, w_f,
     probes_um,
+    out_name: str = "overlay.png",
 ):
     radii = _radial_distance_um(probes_um)
     order = np.argsort(radii)
@@ -227,7 +228,7 @@ def _plot_overlay(
     ax_radial.legend(loc="best", fontsize=9)
     ax_radial.grid(alpha=0.3, which="both")
 
-    out = scenario_dir / "overlay.png"
+    out = scenario_dir / out_name
     plt.savefig(out, dpi=140, bbox_inches="tight")
     plt.close(fig)
     print(f"saved {out}")
@@ -244,9 +245,17 @@ def _plot_v_e_t(ax, t_n, v_e_n_one, t_f, v_e_f_one, r_um, xyz_um):
     ax.grid(alpha=0.3)
 
 
-def _replot(scenario_dir: Path, meta: dict) -> None:
+def _names(tag: str | None) -> tuple[str, str]:
+    """(FEM trace file, overlay file) for an optional run tag."""
+    if not tag:
+        return "trace_fem.npz", "overlay.png"
+    return f"trace_fem.{tag}.npz", f"overlay.{tag}.png"
+
+
+def _replot(scenario_dir: Path, meta: dict, tag: str | None = None) -> None:
+    fem_name, overlay_name = _names(tag)
     n = np.load(scenario_dir / "trace_neuron.npz")
-    f = np.load(scenario_dir / "trace_fem.npz")
+    f = np.load(scenario_dir / fem_name)
     if "probes_um" in n.files:
         probes_um = n["probes_um"]
     elif "probes_um" in f.files:
@@ -265,15 +274,18 @@ def _replot(scenario_dir: Path, meta: dict) -> None:
         scenario_dir, meta,
         t_n=n["t_ms"], v_n=n["v_mV"], v_e_n=n["v_e_uV"], w_n=float(n["wall_s"]),
         t_f=f["t_ms"], v_f=f["v_mV"], v_e_f=f["v_e_uV"], w_f=float(f["wall_s"]),
-        probes_um=probes_um,
+        probes_um=probes_um, out_name=overlay_name,
     )
     v_n, v_f = n["v_mV"], f["v_mV"]
     print(f"V_m at t=tstop: NEURON {v_n[-1]:.3f} mV, FEM {v_f[-1]:.3f} mV "
           f"(Δ {v_f[-1]-v_n[-1]:+.3f} mV)")
 
 
-def main(scenario_name: str, replot: bool = False, neuron_only: bool = False) -> None:
+def main(scenario_name: str, replot: bool = False, neuron_only: bool = False,
+         tag: str | None = None) -> None:
     import os
+
+    fem_name, overlay_name = _names(tag)
 
     scenario_dir = (HERE / scenario_name).resolve()
     if not (scenario_dir / "scenario.py").is_file():
@@ -282,7 +294,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False) ->
     meta = scen.META
 
     if replot:
-        _replot(scenario_dir, meta)
+        _replot(scenario_dir, meta, tag)
         return
 
     # NEURON's HOC path resolution latches the cwd that's active at
@@ -359,7 +371,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False) ->
     np.savez(scenario_dir / "trace_neuron.npz",
              t_ms=t_n, v_mV=v_n, v_e_uV=v_e_n,
              probes_um=probes_um, wall_s=w_n, **n_extras)
-    np.savez(scenario_dir / "trace_fem.npz",
+    np.savez(scenario_dir / fem_name,
              t_ms=t_f, v_mV=v_f, v_e_uV=v_e_f,
              probes_um=probes_um, wall_s=w_f, **f_extras)
 
@@ -367,7 +379,7 @@ def main(scenario_name: str, replot: bool = False, neuron_only: bool = False) ->
         scenario_dir, meta,
         t_n=t_n, v_n=v_n, v_e_n=v_e_n, w_n=w_n,
         t_f=t_f, v_f=v_f, v_e_f=v_e_f, w_f=w_f,
-        probes_um=probes_um,
+        probes_um=probes_um, out_name=overlay_name,
     )
     print(f"V_m at t=tstop: NEURON {v_n[-1]:.3f} mV, FEM {v_f[-1]:.3f} mV "
           f"(Δ {v_f[-1]-v_n[-1]:+.3f} mV)")
@@ -384,5 +396,9 @@ if __name__ == "__main__":
                              "simulation. Used by fit_ms.py to compute "
                              "the target trace without paying for a full "
                              "FEM pass.")
+    parser.add_argument("--tag",
+                        help="Write trace_fem.<tag>.npz / overlay.<tag>.png "
+                             "instead of the default names, to keep variant "
+                             "runs (e.g. solver settings) side by side.")
     args = parser.parse_args()
-    main(args.scenario, replot=args.replot, neuron_only=args.neuron_only)
+    main(args.scenario, replot=args.replot, neuron_only=args.neuron_only, tag=args.tag)

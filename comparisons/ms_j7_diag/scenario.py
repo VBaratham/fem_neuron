@@ -5,8 +5,9 @@ fig1b protocol in ``comparisons/ms_j7/`` while exercising the same cell,
 mesh and channels. Records Na/Kv gates and [Ca]_i on both backends for
 ``diag_compare.py``.
 
-``FEM_LHS_STRIDE=N`` in the environment sets
-``solver.reassemble_lhs_every`` (default 1).
+``FEM_LHS_STRIDE=N`` / ``FEM_LHS_DV_MV=x`` in the environment set
+``solver.reassemble_lhs_every`` (default 1) / ``reassemble_lhs_dv_mV``
+(default 0); use the runner's ``--tag`` to keep such runs side by side.
 
 Run via ``python comparisons/runner.py ms_j7_diag``.
 """
@@ -27,6 +28,7 @@ WORKING_DIR = _ms_j7.WORKING_DIR
 
 _fem_config = copy.deepcopy(_ms_j7.FEM_CONFIG)
 _fem_config["solver"]["reassemble_lhs_every"] = int(os.environ.get("FEM_LHS_STRIDE", "1"))
+_fem_config["solver"]["reassemble_lhs_dv_mV"] = float(os.environ.get("FEM_LHS_DV_MV", "0"))
 
 META = {
     "title": "M&S 1996 j7 — 1 nA step at soma (diagnostic)",
