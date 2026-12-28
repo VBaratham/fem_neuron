@@ -5,7 +5,7 @@ the repo — run ``python comparisons/ms_j7/setup.py`` once to fetch from
 ModelDB 2488 and compile the NMODL mechanisms.
 
 Paper protocol: 0.07 nA at the soma from t=5 ms, at the model's 37 °C
-(set in ``demofig1.hoc``). NEURON fires its first AP at t≈29 ms;
+(set in ``demofig1.hoc``). NEURON fires its first AP at t≈39 ms;
 ``tstop=40`` captures it plus the AHP onset.
 
 ``comparisons/ms_j7_diag/`` reuses ``run_protocol`` with a 1 nA step,
