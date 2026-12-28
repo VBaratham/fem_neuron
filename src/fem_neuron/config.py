@@ -84,6 +84,7 @@ class MeshConfig(_OptionGroup):
     short_section_handling: str = "merge_into_parent"
     disconnected_ics_max_bridge_um: float = 0.0
     simplify_pt3d_polyline: bool = False
+    joint_overlap: str = "angled"
     h_membrane_um: float = 1.5
     h_outer_um: float = 80.0
     grade_distance_um: float | None = None
@@ -101,6 +102,7 @@ class MeshConfig(_OptionGroup):
     refined_grade_distance_um: float = 5.0
 
     _CHOICES: ClassVar = {
+        "joint_overlap": ("off", "angled", "all"),
         "primitive_shape": (
             "cylinder_cone",
             "polygonal_prism",
@@ -142,6 +144,18 @@ class MeshConfig(_OptionGroup):
             "orphans). 'refine_local' uses a finer h locally so the "
             "section IS mesh-able (justified for signal-relevant "
             "sub-µm features like nodes-of-Ranvier)."
+        ),
+        "joint_overlap": (
+            "Pull a segment primitive's start back by its radius into the "
+            "preceding segment or parent so the joint overlaps in volume; "
+            "without it, OCC's fuse can leave sections that meet at an angle "
+            "as separate ICS components. 'angled' (default) does this only "
+            "for joints bending >10° (collinear overlaps made "
+            "self-intersecting solids and NaN on M&S j7); 'all' for every "
+            "joint (needed for Hay 2011 cell1, where 'angled' makes the "
+            "global fuse fail); 'off' disables. OCC booleans on hundreds of "
+            "primitives are fragile; check the 'global fuse: N ICS "
+            "components' log line."
         ),
         "disconnected_ics_max_bridge_um": (
             "When gmsh fuse leaves multiple ICS components and two "

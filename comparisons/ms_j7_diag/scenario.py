@@ -42,4 +42,5 @@ META = {
 
 
 def run(h) -> dict:
-    return _ms_j7.run_protocol(h, amp_nA=1.0, delay_ms=1.0, tstop_ms=5.0)
+    tstop = float(os.environ.get("FEM_TSTOP_MS", "5.0"))
+    return _ms_j7.run_protocol(h, amp_nA=1.0, delay_ms=1.0, tstop_ms=tstop)

@@ -185,7 +185,10 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     import hashlib
     from fem_neuron.config import config as _fc
     h = hashlib.sha256()
-    h.update(b"joint-overlap-v1")
+    if _fc.mesh.joint_overlap == "angled":
+        h.update(b"joint-overlap-v2")
+    elif _fc.mesh.joint_overlap == "all":
+        h.update(b"joint-overlap-all")
     for sec in spec.sections:
         h.update(sec.points_um.tobytes())
         h.update(sec.diameters_um.tobytes())
@@ -354,6 +357,17 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         n_sides = _fem_config.mesh.cross_section_n
         _phase(f"primitive_shape={primitive_shape!r}, n_sides={n_sides}")
         per_section_segment_tags: list[list[int]] = []
+        # Unit directions of segments ending at each (rounded) point, to
+        # find what a segment's start joins onto.
+        ends_at: dict[tuple, list[np.ndarray]] = {}
+        for sec_path in spec.sections:
+            q = sec_path.points_um
+            for i in range(q.shape[0] - 1):
+                d = q[i + 1] - q[i]
+                n = float(np.linalg.norm(d))
+                if n > 0:
+                    ends_at.setdefault(tuple(np.round(q[i + 1], 3)), []).append(d / n)
+        cos_bend = float(np.cos(np.radians(10.0)))
         for k, sec_path in enumerate(spec.sections):
             pts = sec_path.points_um
             diams = sec_path.diameters_um
@@ -363,13 +377,20 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
                 # Flat-capped primitives meeting at an angle touch only
                 # along a line, which OCC's fuse leaves as separate
                 # solids. Pull each segment's start back into whatever
-                # precedes it (previous segment, or the parent the
-                # section starts on) so joints overlap in volume.
-                if i > 0 or k > 0:
-                    axis = pts[i + 1] - p0
-                    L = float(np.linalg.norm(axis))
-                    if L > 0:
-                        p0 = p0 - axis / L * min(0.5 * float(diams[i]), 0.5 * L)
+                # precedes it so the joint overlaps in volume. In 'angled'
+                # mode, joints within 10° of straight are left alone: they
+                # already share their end cap, and overlapping them makes
+                # near-coplanar lateral faces that OCC fused into
+                # self-intersecting solids (NaN on M&S j7).
+                axis = pts[i + 1] - p0
+                L = float(np.linalg.norm(axis))
+                overlap = _fem_config.mesh.joint_overlap
+                if overlap != "off" and (i > 0 or k > 0) and L > 0:
+                    u = axis / L
+                    preds = ends_at.get(tuple(np.round(p0, 3)), [])
+                    if (overlap == "all" or not preds
+                            or min(float(u @ d) for d in preds) < cos_bend):
+                        p0 = p0 - u * min(0.5 * float(diams[i]), 0.5 * L)
                 tag = add_segment_primitive(
                     gmsh,
                     p0, pts[i + 1],

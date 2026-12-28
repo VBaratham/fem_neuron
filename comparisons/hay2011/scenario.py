@@ -46,6 +46,9 @@ META = {
             # Join children to their parent's simplified (chord) polyline
             # when straightening the parent leaves a gap.
             "disconnected_ics_max_bridge_um": 50.0,
+            # With the default 'angled' joint overlap OCC's global fuse
+            # fails outright on this cell; 'all' fuses to one ICS solid.
+            "joint_overlap": "all",
             "refined_section_diam_threshold_um": 0.0,
             "ecs_pad_um": 1000.0,
             "h_outer_um": 200.0,
