@@ -415,7 +415,10 @@ def _emit_method_eval(spec: MechSpec) -> str:
         if evar in params:
             e_expr = f"self._{evar}_si"
         else:
-            e_expr = f"self._{evar}_si if self.reversal_source == 'nmodl_assigned' else ion['E']"
+            e_expr = (
+                f"as_scalar('{evar}', getattr(p, '_{evar}', self.{evar})) * 1e-3 "
+                f"if self.reversal_source == 'nmodl_assigned' else ion['E']"
+            )
         g_sum = " + ".join(g for g, _ in items)
         lines.append(f"        if name == '{ion}':")
         lines.append(f"            E = {e_expr}")

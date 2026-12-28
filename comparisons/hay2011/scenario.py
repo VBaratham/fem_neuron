@@ -39,7 +39,8 @@ META = {
     "fem_config": {
         "solver": {"direct_solver": True},
         # NEURON Ra=100 Ω·cm (σ_i=1 S/m) is ~cgx's free-water value.
-        "bio": {"axial_conductivity_scale": 1.0},
+        # Hay's HOC sets ek=-85, ena=50; use them as NEURON does.
+        "bio": {"axial_conductivity_scale": 1.0, "reversal_source": "nmodl_assigned"},
         "mesh": {
             "primitive_shape": "polygonal_prism",
             "simplify_pt3d_polyline": True,

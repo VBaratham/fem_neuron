@@ -379,9 +379,23 @@ class BioConfig(_OptionGroup):
     # NEURON's effective axial impedance. Default 1.0 = leave cgx D's
     # untouched.
     axial_conductivity_scale: float = 1.0
+    reversal_source: str = "mechanism"
 
-    _CHOICES: ClassVar = {}
+    _CHOICES: ClassVar = {
+        "reversal_source": ("mechanism", "nernst", "nmodl_assigned"),
+    }
     _HELP: ClassVar = {
+        "reversal_source": (
+            "Reversal potentials for codegen channels' Na/K/Cl currents, "
+            "passed to every mechanism the shim instantiates. "
+            "'nmodl_assigned' uses the e<ion> the HOC set (e.g. Hay's "
+            "ek=-85, ena=50), else NEURON's defaults (ena=50, ek=-77) — "
+            "NEURON semantics. 'nernst' uses cgx's concentration-derived "
+            "ion['E'], which tracks KNP-EMI concentration changes. "
+            "'mechanism' (default) keeps each generated class's default "
+            "(codegen.reversal_source_default). Ca and NONSPECIFIC "
+            "currents always use their fixed reversal."
+        ),
         "axial_conductivity_scale": (
             "Multiplier on all ion diffusion coefficients (D_Na, D_K, "
             "D_Cl). Reducing scales σ_i down; ~0.65 matches NEURON's "

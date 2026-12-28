@@ -511,6 +511,7 @@ _Auto-generated from `fem_neuron.config` (api_version=1)._  _Run `python tools/g
 | Option | Type | Default | Choices | Description |
 |---|---|---|---|---|
 | `axial_conductivity_scale` | `float` | `1.0` |  | Multiplier on all ion diffusion coefficients (D_Na, D_K, D_Cl). Reducing scales σ_i down; ~0.65 matches NEURON's Ra=150 Ω·cm. Also slows ionic mass transport — for short simulations (M&S 40 ms diagnostics) this is fine; for long ion-homeostasis runs keep at 1.0. |
+| `reversal_source` | `str` | `'mechanism'` | choices: `'mechanism'`, `'nernst'`, `'nmodl_assigned'` | Reversal potentials for codegen channels' Na/K/Cl currents, passed to every mechanism the shim instantiates. 'nmodl_assigned' uses the e<ion> the HOC set (e.g. Hay's ek=-85, ena=50), else NEURON's defaults (ena=50, ek=-77) — NEURON semantics. 'nernst' uses cgx's concentration-derived ion['E'], which tracks KNP-EMI concentration changes. 'mechanism' (default) keeps each generated class's default (codegen.reversal_source_default). Ca and NONSPECIFIC currents always use their fixed reversal. |
 
 ### C. Numerics (`config.solver`)
 

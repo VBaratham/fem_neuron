@@ -4,7 +4,7 @@ Source:    /opt/anaconda3/envs/fem_neuron-env/lib/python3.11/site-packages/neuro
 Suffix:    hh
 STATE:     m, h, n
 Ions:      na, k
-Generated: 2026-12-28 08:17:06 UTC
+Generated: 2026-12-28 10:44:50 UTC
 
 Re-generate with::
 
@@ -128,10 +128,10 @@ class HhGenerated(IonicModel):
         g = ion['g_leak']
         I = None
         if name == 'Na':
-            E = self._ena_si if self.reversal_source == 'nmodl_assigned' else ion['E']
+            E = as_scalar('ena', getattr(p, '_ena', self.ena)) * 1e-3 if self.reversal_source == 'nmodl_assigned' else ion['E']
             I = (g + self._gnabar_si*p._hh_m*p._hh_m*p._hh_m*p._hh_h) * (p.phi_m_prev - E)
         if name == 'K':
-            E = self._ek_si if self.reversal_source == 'nmodl_assigned' else ion['E']
+            E = as_scalar('ek', getattr(p, '_ek', self.ek)) * 1e-3 if self.reversal_source == 'nmodl_assigned' else ion['E']
             I = (g + self._gkbar_si*p._hh_n*p._hh_n*p._hh_n*p._hh_n) * (p.phi_m_prev - E)
         if name == self.nonspecific_carrier:
             I = g * (p.phi_m_prev - ion['E']) if I is None else I

@@ -1589,6 +1589,9 @@ def _build_multi_mech_class_list(
             candidates = dict(sec._mech_params.get(mech_name, {}))
             if celsius is not None:
                 candidates.setdefault("celsius", float(celsius))
+            from fem_neuron.config import config as _fc
+            if _fc.bio.reversal_source != "mechanism":
+                candidates["reversal_source"] = _fc.bio.reversal_source
             candidates.setdefault("time_steps_ODE", 25)
             kwargs = _filter_to_init_kwargs(cls, candidates)
             out.append((cls, kwargs))
