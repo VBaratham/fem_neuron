@@ -99,6 +99,7 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
     lines.append("define_shape()")
     if shift:
         lines += [
+            "fem_neuron_keep_shape = 1",
             "proc shift_axon() { local i",
             "  for i = 0, n3d()-1 pt3dchange(i, x3d(i), y3d(i)+$1, z3d(i), diam3d(i))",
             "}",

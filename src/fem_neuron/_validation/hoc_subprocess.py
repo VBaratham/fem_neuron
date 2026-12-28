@@ -205,8 +205,11 @@ def _parse_hoc(config: dict) -> dict:
     # pt3d. Asking NEURON to synthesize 3D coords from L + topology
     # via `define_shape()` is the canonical fix — populates h.n3d
     # with auto-placed points consistent with each section's L.
+    # It also re-attaches every child to its parent's 3D position, undoing
+    # deliberate moves; HOC that sets `fem_neuron_keep_shape = 1` opts out.
     try:
-        h.define_shape()
+        if not getattr(h, "fem_neuron_keep_shape", 0):
+            h.define_shape()
     except Exception:  # pragma: no cover - older NEURONs may name it differently
         pass
 
