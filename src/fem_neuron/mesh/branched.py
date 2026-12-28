@@ -169,6 +169,73 @@ def _mesh_cache_dir() -> Path:
     return Path.home() / ".cache" / "fem_neuron" / "meshes"
 
 
+def _repair_disconnected_joints(
+    gmsh, spec, solids: list[int], primitive_shape: str, n_sides: int,
+) -> list[int]:
+    """Reconnect ICS components left by a joint-overlap-free global fuse.
+
+    Flat-capped primitives meeting at an angle can touch only along a
+    line, so OCC keeps them apart. For every section outside the largest
+    component, add a short prism of its start diameter reaching back
+    along its axis into whatever it joins, and fuse those few pieces in.
+    Works on copies; if a repair fuse fails or doesn't reduce the count,
+    the unrepaired solids are returned.
+    """
+    occ = gmsh.model.occ
+    main = max(solids, key=lambda t: occ.getMass(3, t))
+    # OCC's fuse history doesn't list most consumed inputs, so find the
+    # detached sections geometrically: first-segment midpoints inside a
+    # minor component's bounding box.
+    boxes = [np.array(occ.getBoundingBox(3, t)) for t in solids if t != main]
+    detached = []
+    for k, sec in enumerate(spec.sections):
+        if k == 0 or len(sec.points_um) < 2:
+            continue
+        mid = 0.5 * (sec.points_um[0] + sec.points_um[1])
+        if any(np.all(mid >= b[:3] - 1e-6) and np.all(mid <= b[3:] + 1e-6) for b in boxes):
+            detached.append(k)
+    if not detached:
+        return solids
+    for frac in (0.5, 0.25):
+        copies = [t for _, t in occ.copy([(3, t) for t in solids])]
+        pieces = []
+        for k in detached:
+            pts, d = spec.sections[k].points_um, spec.sections[k].diameters_um
+            axis = pts[1] - pts[0]
+            L = float(np.linalg.norm(axis))
+            if L <= 0:
+                continue
+            u = axis / L
+            ext = min(frac * float(d[0]), frac * L)
+            tag = add_segment_primitive(
+                gmsh, pts[0] - u * ext, pts[0] + u * ext,
+                float(d[0]), float(d[0]),
+                primitive_shape=primitive_shape, n_sides=n_sides,
+            )
+            if tag is not None:
+                pieces.append(tag)
+        try:
+            out, _ = occ.fuse([(3, t) for t in copies], [(3, t) for t in pieces])
+            repaired = [t for dim, t in out if dim == 3]
+        except Exception:
+            repaired = []
+        if repaired and len(repaired) < len(solids):
+            occ.remove([(3, t) for t in solids], recursive=True)
+            print(f"[branched mesh] joint repair (overlap {frac:g}·d on "
+                  f"{len(detached)} sections): {len(solids)} → "
+                  f"{len(repaired)} ICS components", flush=True)
+            return repaired
+        leftovers = [(3, t) for t in repaired] or (
+            [(3, t) for t in copies + pieces])
+        try:
+            occ.remove(leftovers, recursive=True)
+        except Exception:
+            pass
+    print(f"[branched mesh] joint repair failed; keeping {len(solids)} "
+          f"ICS components", flush=True)
+    return solids
+
+
 def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     """Compute a deterministic cache key from the mesh-defining inputs.
 
@@ -185,7 +252,9 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     import hashlib
     from fem_neuron.config import config as _fc
     h = hashlib.sha256()
-    if _fc.mesh.joint_overlap == "angled":
+    if _fc.mesh.joint_overlap == "repair":
+        h.update(b"joint-repair-v1")
+    elif _fc.mesh.joint_overlap == "angled":
         h.update(b"joint-overlap-v2")
     elif _fc.mesh.joint_overlap == "all":
         h.update(b"joint-overlap-all")
@@ -385,7 +454,7 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
                 axis = pts[i + 1] - p0
                 L = float(np.linalg.norm(axis))
                 overlap = _fem_config.mesh.joint_overlap
-                if overlap != "off" and (i > 0 or k > 0) and L > 0:
+                if overlap in ("angled", "all") and (i > 0 or k > 0) and L > 0:
                     u = axis / L
                     preds = ends_at.get(tuple(np.round(p0, 3)), [])
                     if (overlap == "all" or not preds
@@ -450,6 +519,12 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
             ics_tags_pre_frag = [t for dim, t in fused if dim == 3]
             if not ics_tags_pre_frag:
                 raise RuntimeError(f"gmsh.fuse produced no 3D output: {fused}")
+            if (_fem_config.mesh.joint_overlap == "repair"
+                    and len(ics_tags_pre_frag) > 1):
+                _phase(f"global fuse: {len(ics_tags_pre_frag)} ICS components; repairing")
+                ics_tags_pre_frag = _repair_disconnected_joints(
+                    gmsh, spec, ics_tags_pre_frag, primitive_shape, n_sides,
+                )
         _phase(f"global fuse: {len(ics_tags_pre_frag)} ICS components")
 
         # Outer box
