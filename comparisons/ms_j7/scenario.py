@@ -74,8 +74,8 @@ META = {
 
 
 # Where each dendrite's trunk starts, relative to the soma's end center
-# (0, 0, 10.4946), when FEM_DENDRITES=traced. define_shape() slides all six
-# trunks to that one point; these undo that. The file doesn't say where the
+# (0, 0, 10.4946). define_shape() slides all six trunks to that one point;
+# these undo that (FEM_DENDRITES=shape keeps define_shape()'s layout). The file doesn't say where the
 # soma sat, so its position is the one that needs the smallest nudges to
 # start every trunk 0.4 µm inside it: under 1.2 µm, except a5 (2.7 µm).
 _TRACED_TRUNK_SHIFT_UM = {
@@ -133,9 +133,10 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
             "}",
             *(f'forsec "{n}" move_axon()' for n in ("hill", "iseg", "myelin", "node")),
         ]
-    # Dendrites: "shape" keeps define_shape()'s layout, "traced" moves each
-    # tree rigidly back to where it was traced. NEURON's V_m is the same.
-    dendrites = os.environ.get("FEM_DENDRITES", "shape")
+    # Dendrites: "traced" (default) moves each tree rigidly back to where it
+    # was traced, "shape" keeps define_shape()'s layout. NEURON's V_m is the
+    # same.
+    dendrites = os.environ.get("FEM_DENDRITES", "traced")
     if dendrites == "traced":
         lines += [
             "fem_neuron_keep_shape = 1",
@@ -169,6 +170,10 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
     v_vec = h.Vector().record(iseg(0.5)._ref_v)
     v_soma = h.Vector().record(soma(0.5)._ref_v)
     v_hill = h.Vector().record(hill(0.5)._ref_v)
+    # Every section's midpoint plus both ends of the soma, for V_m maps.
+    site_segs = [soma(0.01), soma(0.99)] + [s(0.5) for s in h.allsec()]
+    site_names = ["soma(0.01)", "soma(0.99)"] + [s.name() for s in h.allsec()]
+    site_vecs = [h.Vector().record(g._ref_v) for g in site_segs]
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
@@ -205,6 +210,8 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
         "probes_um": np.asarray(PROBES_UM),
         "v_soma_mV": np.asarray(v_soma.to_python()),
         "v_hill_mV": np.asarray(v_hill.to_python()),
+        "v_sites_mV": np.array([v.to_python() for v in site_vecs]),
+        "site_names": np.array(site_names),
     }
     v_seg = v_e_rec.read_v_m_mV()
     if v_seg is not None:
@@ -218,7 +225,7 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
     if fem_mech:
         for k, v in fem_mech.items():
             out[f"fem{k}_xt"] = np.asarray(v)  # (n_samples, n_t+1)
-        out["fem_sample_labels"] = np.array(["iseg", "soma", "hill"])
+        out["fem_sample_labels"] = np.array(["iseg", "soma", "hill", *site_names])
     fem_c_i = getattr(h, "_last_c_i_xt", None)
     if fem_c_i is not None:
         out["fem_c_i_xt"] = np.asarray(fem_c_i)  # (n_ions, n_samples, n_t+1)

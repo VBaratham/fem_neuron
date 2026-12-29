@@ -143,8 +143,8 @@ the delay. All runs use `axial_conductivity_scale` = 100/Ra and
 
 **Dendrite placement.** `define_shape()` also starts all six dendrites at
 one point, which runs four trunks through the soma and leaves two fused
-about 16 µm from its center. `FEM_DENDRITES=traced` moves each tree back to
-where it was traced (off by default). The mesh then has no false contacts
+about 16 µm from its center. `ms_j7` now moves each tree back to where it
+was traced (`FEM_DENDRITES=shape` turns this off). The mesh then has no false contacts
 and one section at the 3× cap on membrane scaling instead of four.
 `dendrite_layout_compare.py`:
 
@@ -160,7 +160,14 @@ V_e is peak-to-peak against NEURON's line-source estimate for the same
 layout. Beyond 160 µm the FEM is low in both (0.3–0.6×).
 
 Open item: the soma peak is still 3.7 mV low, so neither the fused
-dendrites nor the capped sections explain it.
+dendrites nor the capped sections explain it. The subthreshold charging
+curve matches NEURON to 0.1 mV, and NEURON's own peak moves by at most
+0.4 mV with finer segments or time steps. In NEURON, giving the dendrites
+the FEM's straightened shapes lowers the soma peak by 0.9 mV, and adding
+the resistance where each process opens into the soma (ρ/4a, absent from
+cable theory) by 0.6 mV; both together leave about 2.5 mV. At the peak
+~25 nA crosses the soma from the hillock to the dendrites, so its voltage
+may not be uniform; runs recording both ends of it are in progress.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
