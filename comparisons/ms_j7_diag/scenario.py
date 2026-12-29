@@ -7,7 +7,8 @@ mesh and channels. Records Na/Kv gates and [Ca]_i on both backends for
 
 ``FEM_LHS_STRIDE=N`` / ``FEM_LHS_DV_MV=x`` in the environment set
 ``solver.reassemble_lhs_every`` (default 1) / ``reassemble_lhs_dv_mV``
-(default 0); use the runner's ``--tag`` to keep such runs side by side.
+(default 0). ``FEM_DT_MS`` sets the time step and ``FEM_GRADE_UM`` the ECS
+mesh grading. Use the runner's ``--tag`` to keep such runs side by side.
 
 Run via ``python comparisons/runner.py ms_j7_diag``.
 """
@@ -30,6 +31,10 @@ _fem_config = copy.deepcopy(_ms_j7.FEM_CONFIG)
 _fem_config["solver"]["reassemble_lhs_every"] = int(os.environ.get("FEM_LHS_STRIDE", "1"))
 _fem_config["solver"]["reassemble_lhs_dv_mV"] = float(os.environ.get("FEM_LHS_DV_MV", "0"))
 
+# Elements grow half as fast from the membrane as in ms_j7: twice the mesh
+# points, for V_e within a few percent.
+_fem_config["mesh"]["grade_distance_um"] = float(os.environ.get("FEM_GRADE_UM", "2400"))
+
 META = {
     "title": "M&S 1996 j7 — 1 nA step at soma (diagnostic)",
     "site": "iseg(0.5)",
@@ -43,4 +48,5 @@ META = {
 
 def run(h) -> dict:
     tstop = float(os.environ.get("FEM_TSTOP_MS", "5.0"))
-    return _ms_j7.run_protocol(h, amp_nA=1.0, delay_ms=1.0, tstop_ms=tstop)
+    return _ms_j7.run_protocol(h, amp_nA=1.0, delay_ms=1.0, tstop_ms=tstop,
+                               dt_ms=float(os.environ.get("FEM_DT_MS", "0.025")))

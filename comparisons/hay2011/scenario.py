@@ -57,9 +57,12 @@ META = {
             # fails outright on this cell; 'all' fuses to one ICS solid.
             "joint_overlap": "all",
             "refined_section_diam_threshold_um": 0.0,
-            "ecs_pad_um": 1000.0,
-            "h_outer_um": 200.0,
-            "grade_distance_um": 300.0,
+            # Walls at 0 V: a 4 mm margin keeps their pull on V_e to 1-8%.
+            # Elements grow 0.67 µm per µm from the membrane; with a known
+            # current the mesh gives V_e 9-14% low.
+            "ecs_pad_um": 4000.0,
+            "h_outer_um": 800.0,
+            "grade_distance_um": 1200.0,
             "h_membrane_um": 1.5,
             "optimize_threshold": 0.05,
         },
@@ -109,10 +112,13 @@ def run(h) -> dict:
     v_soma = h.Vector().record(soma(0.5)._ref_v)
     v_axon = h.Vector().record(axon(0.5)._ref_v)
     v_apic = h.Vector().record(apic(0.5)._ref_v)
+    # Every section's midpoint, for V_m maps.
+    site_names = [s.name() for s in h.allsec()]
+    site_vecs = [h.Vector().record(s(0.5)._ref_v) for s in h.allsec()]
     t_vec = h.Vector().record(h._ref_t)
     v_e_rec = record_v_e(h, PROBES_UM)
 
-    h.tstop = TSTOP_MS
+    h.tstop = float(os.environ.get("FEM_TSTOP_MS", TSTOP_MS))
     h.dt = 0.025
     h.finitialize(-80.0)
     h.continuerun(h.tstop)
@@ -124,4 +130,6 @@ def run(h) -> dict:
         "v_apic_mV": np.asarray(v_apic.to_python()),
         "v_e_uV": v_e_rec.read(),
         "probes_um": np.asarray(PROBES_UM),
+        "v_sites_mV": np.array([v.to_python() for v in site_vecs]),
+        "site_names": np.array(site_names),
     }

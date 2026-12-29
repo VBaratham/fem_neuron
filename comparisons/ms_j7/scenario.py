@@ -25,7 +25,7 @@ from fem_neuron.recording import record_v_e
 CELLS_DIR = (Path(__file__).parent / "cells").resolve()
 
 # 12 log-spaced radial probes from 20 µm (just outside the soma) to
-# 250 µm in the cell's HOC frame, all at z=0, well inside the 1000 µm pad.
+# 250 µm in the cell's HOC frame, all at z=0, well inside the 4000 µm pad.
 PROBES_UM = tuple((float(r), 0.0, 0.0) for r in np.geomspace(20.0, 250.0, 12))
 
 # The runner cd's here BEFORE importing neuron so NEURON's HOC path
@@ -55,9 +55,12 @@ FEM_CONFIG = {
         "primitive_shape": "polygonal_prism",
         "simplify_pt3d_polyline": True,
         "refined_section_diam_threshold_um": 0.0,
-        "ecs_pad_um": 1000.0,
-        "h_outer_um": 200.0,
-        "grade_distance_um": 300.0,
+        # Walls at 0 V: a 4 mm margin keeps their pull on V_e to 1-8%.
+        # Elements grow 0.67 µm per µm from the membrane; with a known
+        # current the mesh gives V_e 6-15% low.
+        "ecs_pad_um": 4000.0,
+        "h_outer_um": 800.0,
+        "grade_distance_um": 1200.0,
         "h_membrane_um": 1.5,
     },
 }
