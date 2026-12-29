@@ -425,6 +425,7 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
     import hashlib
     from fem_neuron.config import config as _fc
     h = hashlib.sha256()
+    h.update(b"far-field-v2")  # h_outer holds past grade_distance
     if _fc.mesh.joint_overlap == "repair":
         h.update(b"joint-repair-v1")
     elif _fc.mesh.joint_overlap == "angled":
@@ -779,7 +780,10 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
         gmsh.model.mesh.field.setNumber(f_th, "SizeMax", spec.h_outer_um)
         gmsh.model.mesh.field.setNumber(f_th, "DistMin", 0.0)
         gmsh.model.mesh.field.setNumber(f_th, "DistMax", grade_d)
-        gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 1)
+        # Without this the field is unbounded past grade_d and the
+        # far ECS gets ~1 mm tets instead of h_outer, which cost 20-50%
+        # of V_e (tests/test_ecs_far_field.py).
+        gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 0)
 
         # Optional per-section refinement: a second Distance+Threshold
         # field scoped to the membrane surfaces of selected sections

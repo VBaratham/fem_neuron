@@ -37,10 +37,19 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.2 / +57.2 mV, one time step (0.025 ms) late, AHP −74.8 / −75.0 mV; soma peak +34.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (straightened sections lose axial resistance; fixed, rerun in progress) |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
+
+> **Every FEM V_e on this page is too small; V_m is not affected.** Past
+> `grade_distance_um` the mesher ignored `h_outer_um`, leaving ~1 mm
+> elements in the far field, and the walls held at 0 V add to the error.
+> With a known current leaving the membrane, the meshes recover 77% (j7)
+> and 46% (Hay) of the exact potential near the soma, 40% and 24% at the
+> farthest probes checked. The size limit is fixed
+> (`tests/test_ecs_far_field.py`): 92–77% on j7, 96–94% if the walls hold
+> the exact values. Larger boxes are being tested; V_e reruns follow.
 
 > **Two bugs fixed on 2026-12-28 affect every FEM trace and figure on this
-> page except `ms_j7_diag`'s; reruns are in progress.**
+> page except those of `ms_j7_diag` and `hay2011`; reruns are in progress.**
 >
 > - *IClamp leak.* The clamp current filled a sphere whose radius was the
 >   section's *diameter*, so it entered attached sections too (about 9% of
@@ -166,8 +175,16 @@ curve matches NEURON to 0.1 mV, and NEURON's own peak moves by at most
 the FEM's straightened shapes lowers the soma peak by 0.9 mV, and adding
 the resistance where each process opens into the soma (ρ/4a, absent from
 cable theory) by 0.6 mV; both together leave about 2.5 mV. At the peak
-~25 nA crosses the soma from the hillock to the dendrites, so its voltage
-may not be uniform; runs recording both ends of it are in progress.
+~25 nA crosses the soma from the hillock to the dendrites, but
+its two ends stay within 0.22 mV in the FEM, so sampling one point isn't
+the cause.
+
+`site_map.py` compares the spike's peak at the midpoint of every section:
+
+![j7 spike peak in every section](../comparisons/ms_j7_diag/site_map.png)
+
+The median dendrite is 0.4 mV lower in the FEM. The outlier, `a3_112`,
+tapers from 3.25 to 0.25 µm.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
@@ -210,20 +227,22 @@ two 30 µm stubs, 196 sections — with all of its BBP-style channels
 through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 `python comparisons/hay2011/setup.py`.
 
-The first full run fires one AP like NEURON: soma peak +38.0 mV @ 6.05 ms
-vs +39.5 @ 5.58, and an apical depolarisation (504 µm from the soma) to
-−12.5 mV vs −25.0. Most of this comes from the mesh. Each section is
+![hay2011 overlay](../comparisons/hay2011/overlay.png)
+
+| Run | soma peak | apical peak (504 µm) |
+|---|---|---|
+| NEURON | +39.5 mV @ 5.575 ms | −25.0 mV |
+| FEM, first run | +38.0 mV @ 6.050 ms | −12.5 mV |
+| FEM, now | +37.9 mV @ 5.675 ms | −20.6 mV |
+
+The first run's errors came mostly from the mesh. Each section is
 straightened to a chord whose diameter was set to keep the membrane area,
 and a shorter, fatter section has less axial resistance: 35% less for the
-median Hay section (18% for j7). NEURON given those per-section
-resistances spikes at 6.18 ms with an apical peak of −17.9 mV, so they
-account for the delay and over half of the apical difference. Averaging
-channel densities per section moves the apical peak by under 1 mV.
+median Hay section (18% for j7).
 
 With `bio.match_membrane_area="all"` straightened sections now keep their
 axial resistance, and every section's membrane is scaled to NEURON's area.
 The conductivity itself is right: a passive cable's length constant gives
 1.04 S/m at `axial_conductivity_scale` = 1.0 (1.05 from the ion constants)
 and 0.55 at 0.53, so the scale is now 100/Ra (0.667 for j7, 1.0 for Hay).
-The earlier 0.53 for j7 partly compensated for the lost resistance. Rerun
-in progress.
+The earlier 0.53 for j7 partly compensated for the lost resistance.

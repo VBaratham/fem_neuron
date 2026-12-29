@@ -66,7 +66,7 @@ Side-by-side plots for every scenario are in
 
 | Scenario | Status |
 |---|---|
-| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). First full FEM run fires one AP like NEURON (soma +38 vs +40 mV, 0.48 ms late); rerun with corrected dendrite resistances and clamp current in progress |
+| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e on real cells was too small (far-field mesh bug, fixed; reruns pending) |
 | Spike timing | FEM spikes run ~0.1–1 ms late vs NEURON (first-order implicit-Euler step with the gates operator-split from the potential solve) |
 | Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |
 | Cost | j7 takes ~35 s per 25 µs step with the MUMPS direct solver (see "How fast is it?") |

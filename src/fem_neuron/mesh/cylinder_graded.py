@@ -136,7 +136,7 @@ def cylinder_graded_to_xdmf(spec: GradedCylinderMeshSpec, out_stem: Path) -> Pat
         gmsh.model.mesh.field.setNumber(f_th, "SizeMax", spec.h_outer_um)
         gmsh.model.mesh.field.setNumber(f_th, "DistMin", 0.0)
         gmsh.model.mesh.field.setNumber(f_th, "DistMax", grade_d)
-        gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 1)
+        gmsh.model.mesh.field.setNumber(f_th, "StopAtDistMax", 0)
 
         gmsh.model.mesh.field.setAsBackgroundMesh(f_th)
 
