@@ -73,6 +73,21 @@ META = {
 }
 
 
+# Where each dendrite's trunk starts, relative to the soma's end center
+# (0, 0, 10.4946), when FEM_DENDRITES=traced. define_shape() slides all six
+# trunks to that one point; these undo that. The file doesn't say where the
+# soma sat, so its position is the one that needs the smallest nudges to
+# start every trunk 0.4 µm inside it: under 1.2 µm, except a5 (2.7 µm).
+_TRACED_TRUNK_SHIFT_UM = {
+    "a1_": (-4.792, 0.417, -10.095),
+    "a2_": (10.099, 4.370, -10.095),
+    "a3_": (0.458, -3.833, -10.095),
+    "a4_": (-0.792, 6.917, -10.095),
+    "a5_": (4.208, 6.667, -0.400),
+    "a6_": (-1.782, 10.859, -6.206),
+}
+
+
 def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: float,
                  dt_ms: float = 0.025) -> dict:
     """Load j7 via demofig1.hoc's fig1b(), optionally override the soma
@@ -118,8 +133,24 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
             "}",
             *(f'forsec "{n}" move_axon()' for n in ("hill", "iseg", "myelin", "node")),
         ]
+    # Dendrites: "shape" keeps define_shape()'s layout, "traced" moves each
+    # tree rigidly back to where it was traced. NEURON's V_m is the same.
+    dendrites = os.environ.get("FEM_DENDRITES", "shape")
+    if dendrites == "traced":
+        lines += [
+            "fem_neuron_keep_shape = 1",
+            "proc move_tree() { local i",
+            "  for i = 0, n3d()-1 {",
+            "    pt3dchange(i, x3d(i)+$1, y3d(i)+$2, z3d(i)+$3, diam3d(i))",
+            "  }",
+            "}",
+            *(f'forsec "{n}" move_tree({x}, {y}, {z})'
+              for n, (x, y, z) in _TRACED_TRUNK_SHIFT_UM.items()),
+        ]
+    elif dendrites != "shape":
+        raise ValueError(f"FEM_DENDRITES must be 'shape' or 'traced', got {dendrites!r}")
     # Per-geometry name: runs with different geometry may overlap in time.
-    wrapper = CELLS_DIR / f"_msj7_comparison_wrapper_{shift:g}_{angle:g}.hoc"
+    wrapper = CELLS_DIR / f"_msj7_comparison_wrapper_{shift:g}_{angle:g}_{dendrites}.hoc"
     wrapper.write_text("\n".join(lines) + "\n")
     try:
         # Basename, not absolute path: demofig1.hoc's xopen("cells/j7.hoc")

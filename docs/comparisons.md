@@ -141,9 +141,13 @@ lowers the peak by 3 mV and the AHP by 2 mV; the fused axon accounts for
 the delay. All runs use `axial_conductivity_scale` = 100/Ra and
 `match_membrane_area = "all"` (see hay2011).
 
-Open item: the soma peak is 3.9 mV low. Two dendrites are still fused
-beside the soma, and four sections that lie mostly inside others hit the
-3× cap on membrane scaling. V_e peak-to-peak is 0.9–1.4× the line-source
+Open item: the soma peak is 3.9 mV low. Four sections that lie
+mostly inside others hit the 3× cap on membrane scaling, and one false
+contact remains: branches `a3_1121` and `a3_121`, 13.8 µm apart as traced,
+cross about 70 µm from the soma once each is straightened to a line. (`define_shape()` also
+starts all six dendrites at one point; `FEM_DENDRITES=traced` moves each
+tree back to its traced position, which leaves NEURON's V_m unchanged. FEM
+test in progress.) V_e peak-to-peak is 0.9–1.4× the line-source
 estimate within 160 µm.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
