@@ -34,19 +34,21 @@ META = {
     "stim_amp_nA": 0.4,
     "stim_dur_ms": 30.0,
     "fem_config": {
-        # Direct solver + LHS reuse stride. HH's gating variables make the
-        # LHS time-varying step-to-step, but the channel conductances change
-        # slowly relative to dt; reassembling every 10 steps amortizes the
-        # factor cost.
-        "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        # 500 µm ECS pad → r_wall = 525 µm. Probes at r=28-100 µm sit
-        # at r/r_wall ≤ 0.19 (clean). Cells: 1.5 µm at membrane → 20 µm
-        # at d=100 (= outer probe distance from membrane), 20 µm
-        # everywhere beyond. Probe spacing at outer end is ~13 µm.
+        # Reuse the matrix until V_m has moved 1 mV anywhere.
+        "solver": {
+            "direct_solver": True,
+            "reassemble_lhs_every": 1000,
+            "reassemble_lhs_dv_mV": 1.0,
+        },
+        "bio": {
+            "match_membrane_area": "all",  # NEURON has no end caps
+        },
+        # Walls at 0 V, 4 mm away; elements grow 0.33 µm per µm from the
+        # membrane. V_e within a few percent (tests/test_ecs_far_field.py).
         "mesh": {
-            "ecs_pad_um": 500.0,
-            "h_outer_um": 20.0,
-            "grade_distance_um": 100.0,
+            "ecs_pad_um": 4000.0,
+            "h_outer_um": 800.0,
+            "grade_distance_um": 2400.0,
             "primitive_shape": "polygonal_prism",
         },
     },

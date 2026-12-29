@@ -46,21 +46,23 @@ META = {
     "stim_dur_ms": 5.0,
     "v_e_t_radii_um": (50.0, 100.0),
     "fem_config": {
-        "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
-        "mesh": {
-            "primitive_shape": "polygonal_prism",
-            # Same defaults as M&S so we're testing the same code path.
-            "ecs_pad_um": 200.0,
-            "h_outer_um": 30.0,
-            "grade_distance_um": 100.0,
-            # No section refinement.
-            "refined_section_diam_threshold_um": 0.0,
+        # Reuse the matrix until V_m has moved 1 mV anywhere.
+        "solver": {
+            "direct_solver": True,
+            "reassemble_lhs_every": 1000,
+            "reassemble_lhs_dv_mV": 1.0,
         },
         "bio": {
-            # Push σ_i lower (0.4× textbook) to test whether the residual
-            # 14% gap at scale=0.65 is σ-tunable (would cross 100%) or
-            # structural (would plateau below 100%).
-            "axial_conductivity_scale": 0.53,
+            "match_membrane_area": "all",  # NEURON has no end caps
+            "axial_conductivity_scale": 0.667,  # 100/Ra
+        },
+        # Walls at 0 V, 4 mm away; elements grow 0.33 µm per µm from the
+        # membrane. V_e within a few percent (tests/test_ecs_far_field.py).
+        "mesh": {
+            "ecs_pad_um": 4000.0,
+            "h_outer_um": 800.0,
+            "grade_distance_um": 2400.0,
+            "primitive_shape": "polygonal_prism",
         },
     },
 }

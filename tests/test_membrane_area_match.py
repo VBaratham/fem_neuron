@@ -50,6 +50,34 @@ def test_soma_caps_removed_from_membrane_load():
     assert _soma_response("off") == pytest.approx(expected * lateral / (lateral + caps), rel=0.05)
 
 
+def test_single_uniform_section_is_matched_too():
+    """One section, one mechanism: no per-section channels to trigger tags."""
+    from fem_neuron._h import _HFacade
+    from fem_neuron.config import config
+
+    h = _HFacade()
+    soma = h.Section(name="soma")
+    soma.L, soma.diam = 10.0, 24.0
+    for z in (0.0, 10.0):
+        h.pt3dadd(0.0, 0.0, z, 24.0, sec=soma)
+    soma.insert("pas")
+    soma(0.5).pas.g, soma(0.5).pas.e = 2e-3, -65.0
+    stim = h.IClamp(soma(0.5))
+    stim.delay, stim.dur, stim.amp = 0.0, 100.0, 0.2
+    v = h.Vector().record(soma(0.5)._ref_v)
+    h.dt = 0.1
+    with config.override({
+        "mesh": {"primitive_shape": "polygonal_prism", "ecs_pad_um": 40.0,
+                 "h_membrane_um": 4.0, "h_outer_um": 30.0},
+        "solver": {"direct_solver": True},
+        "bio": {"match_membrane_area": "all"},
+    }):
+        h.finitialize(-65.0)
+        h.continuerun(3.0)
+    expected = 0.2e-9 / (2e-3 * np.pi * 24 * 10 * 1e-8) * 1e3
+    assert float(np.asarray(v.to_python())[-1]) + 65.0 == pytest.approx(expected, rel=0.05)
+
+
 def test_straightened_section_keeps_resistance_and_membrane(monkeypatch):
     """match_membrane_area='all': a wiggly dendrite meshed as its chord."""
     from fem_neuron import _h

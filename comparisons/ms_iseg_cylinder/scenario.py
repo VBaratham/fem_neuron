@@ -36,21 +36,25 @@ META = {
     "stim_dur_ms": 1.0,
     "v_e_t_radii_um": (4.0, 60.0),
     "fem_config": {
+        # Reuse the matrix until V_m has moved 1 mV anywhere.
         "solver": {
             "direct_solver": True,
-            "reassemble_lhs_every": 10,
+            "reassemble_lhs_every": 1000,
+            "reassemble_lhs_dv_mV": 1.0,
         },
         "bio": {
-            "axial_conductivity_scale": 0.53,  # match j7's cable scaling
+            "match_membrane_area": "all",  # NEURON has no end caps
+            "axial_conductivity_scale": 0.667,  # 100/Ra
             # NEURON uses its default ena=50 / ek=-77 here (nothing sets them).
             "reversal_source": "nmodl_assigned",
         },
+        # Walls at 0 V, 4 mm away; elements grow 0.33 µm per µm from the
+        # membrane. V_e within a few percent (tests/test_ecs_far_field.py).
         "mesh": {
-            "ecs_pad_um": 200.0,
-            "h_outer_um": 30.0,
-            "grade_distance_um": 100.0,
+            "ecs_pad_um": 4000.0,
+            "h_outer_um": 800.0,
+            "grade_distance_um": 2400.0,
             "primitive_shape": "polygonal_prism",
-            "h_membrane_um": 1.5,
         },
     },
 }

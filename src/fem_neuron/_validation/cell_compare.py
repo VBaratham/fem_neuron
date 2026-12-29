@@ -364,7 +364,8 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         if scenario.graded_grade_distance_um is not None
         else _fem_config.mesh.grade_distance_um
     )
-    use_per_section_tags = bool(scenario.per_section_mechanisms)
+    use_per_section_tags = bool(
+        scenario.per_section_mechanisms or scenario.membrane_areas_um2)
     mesh_spec = BranchedMeshSpec(
         sections=scenario.sections,
         ecs_pad_um=ecs_pad_um,
@@ -679,11 +680,7 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         }
         problem.set_C_M_per_tag(cm_by_tag)
 
-    if scenario.membrane_areas_um2 and not scenario.per_section_mechanisms:
-        import warnings
-        warnings.warn("bio.match_membrane_area has no effect: every section has the "
-                      "same single mechanism, so the membrane isn't tagged per section.")
-    elif scenario.membrane_areas_um2:
+    if scenario.membrane_areas_um2:
         from fem_neuron.mechanisms.iclamp_neumann import membrane_area_for_tag
         from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
         meshed = {i: membrane_area_for_tag(problem, TAG_MEMBRANE_BASE + i) * 1e12

@@ -37,15 +37,21 @@ META = {
     # traces show up in the time-series panels.
     "v_e_t_radii_um": (4.0, 120.0),
     "fem_config": {
-        "solver": {"direct_solver": True, "reassemble_lhs_every": 10},
+        # Reuse the matrix until V_m has moved 1 mV anywhere.
+        "solver": {
+            "direct_solver": True,
+            "reassemble_lhs_every": 1000,
+            "reassemble_lhs_dv_mV": 1.0,
+        },
+        "bio": {
+            "match_membrane_area": "all",  # NEURON has no end caps
+        },
+        # Walls at 0 V, 4 mm away; elements grow 0.33 µm per µm from the
+        # membrane. V_e within a few percent (tests/test_ecs_far_field.py).
         "mesh": {
-            # 1500 µm pad → r_wall = 1501 µm; outer probe at r=300 µm
-            # lands at r/r_wall = 0.20, inside the M1-validated clean
-            # zone. Coarsen bulk ECS aggressively so the bigger box
-            # doesn't blow up the mesh size.
-            "ecs_pad_um": 1500.0,
-            "h_outer_um": 30.0,
-            "grade_distance_um": 320.0,
+            "ecs_pad_um": 4000.0,
+            "h_outer_um": 800.0,
+            "grade_distance_um": 2400.0,
             "primitive_shape": "polygonal_prism",
         },
     },
