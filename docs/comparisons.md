@@ -15,14 +15,11 @@ python comparisons/runner.py ms_j7_diag --replot         # re-plot from saved tr
 
 V_e on the NEURON side is the Holt-Koch line-source approximation (LSA)
 applied to per-segment `i_membrane_`; on the fem_neuron side it's the
-solver's `phi_e` snapped to the nearest ECS DOF. Both are in µV.
+solver's `phi_e` interpolated at the probe. Both are in µV.
 
 These plots get regenerated as the simulator improves; the gap between
-the two traces is the headline regression metric. The plots
-were regenerated on 2026-12-28 after the per-section codegen fix (see
-the README's "Note on older results"), except `hh_cylinder`, which dates
-from April 2026. The j7 plots predate the membrane-tagging fix made
-later that day and are being re-run.
+the two traces is the headline regression metric. The simple cases were
+all rerun on 2026-12-29.
 
 All scenarios at a glance (`python comparisons/summary.py`):
 
@@ -30,34 +27,26 @@ All scenarios at a glance (`python comparisons/summary.py`):
 
 | Scenario | Geometry | V_m agreement |
 |---|---|---|
-| `passive_cylinder` | 1000 × 10 µm passive cable | shape and τ match; steady state +5 mV (IClamp focality, below) |
-| `two_section` | fat soma + thin axon, passive | axon V_m within ~1.3 mV after 4 ms |
-| `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
-| `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
-| `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
+| `passive_cylinder` | 1000 × 10 µm passive cable | within 0.03 mV throughout |
+| `two_section` | fat soma + thin axon, passive | within 0.1 mV at the soma, axon(0.5) and axon end; 0.3 mV just past the joint |
+| `hh_single` | single HH compartment | AP +38.6 mV at 8.225 ms in both; within 1.2 mV throughout |
+| `hh_cylinder` | 500 × 2 µm HH axon | propagating AP, within 0.23 mV throughout |
+| `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV; within 1.1 mV throughout |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.2 / +57.2 mV, one time step (0.025 ms) late, AHP −74.8 / −75.0 mV; soma peak +34.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
 
-> **`ms_j7`'s FEM V_e, and that in j7's dendrite-placement figure, is too
-> small.** Past `grade_distance_um` the mesher ignored `h_outer_um`,
-> leaving ~1 mm elements in the far field, and the walls held at 0 V were
-> too close. With a known current leaving the membrane, the old j7 mesh
-> recovers 77% of the exact potential near the soma and 40% at 200 µm.
-> `ms_j7_diag` (97–89% now) and `hay2011` (88–80%) have been rerun.
-> `tests/test_ecs_far_field.py` guards it. V_m is not affected.
-
-> **Two bugs fixed on 2026-12-28 affect every FEM trace and figure on this
-> page except those of `ms_j7_diag` and `hay2011`; reruns are in progress.**
+> **FEM V_e for `ms_j7`, `ms_j7_diag` and `hay2011` is due a rerun.** Until
+> 2026-12-29 it was read at the mesh point nearest each probe, tens of µm
+> off where the mesh is coarse, instead of at the probe. On
+> `ms_iseg_cylinder` that scattered FEM / line-source ratios over 0.75–1.4;
+> interpolated, they run smoothly from 1.11 to 0.88. The FEM V_e values
+> below for those three cells carry this error; V_m, and the
+> line-source, surface and 3D-cell estimates, don't.
 >
-> - *IClamp leak.* The clamp current filled a sphere whose radius was the
->   section's *diameter*, so it entered attached sections too (about 9% of
->   the injected volume on j7 and Hay), and it switched on one step early.
->   On a passive soma + initial segment + myelin the voltage drop along the
->   myelin was 4.4 mV instead of NEURON's 14.7
->   (`tests/test_iclamp_confined.py`).
-> - *j7's axon was fused to a dendrite* (see `ms_j7_diag`). The mesher now
->   warns about such contacts; Hay cell1 has none.
+> `ms_j7`'s FEM V_e is also too small, from an earlier far-field mesh bug
+> (`tests/test_ecs_far_field.py`): with a known current that mesh recovers
+> 77% of the exact potential near the soma and 40% at 200 µm.
 
 ## passive_cylinder
 
@@ -65,14 +54,10 @@ All scenarios at a glance (`python comparisons/summary.py`):
 
 ![passive_cylinder overlay](../comparisons/passive_cylinder/overlay.png)
 
-> **Why fem_neuron's V_m steady-state is ~5 mV above NEURON's:** the
-> two backends represent the IClamp differently. NEURON binds it to
-> the segment containing `x=0.5` (with `nseg=21`, that's a 47.6 µm
-> slab of cable getting the current spread uniformly). fem_neuron's
-> bulk_source delivers the same total current into a much smaller
-> 3D region (~10 µm sphere around the inj point). Same total
-> current, more spatially concentrated → higher V_m at the inj
-> point.
+V_e is a steady 0.89–0.93× the line-source estimate from 6 to 180 µm.
+
+Earlier versions sat 5 mV too high. They injected the current into a
+~10 µm sphere rather than the segment holding the clamp.
 
 ## two_section
 
@@ -81,6 +66,10 @@ the soma; V_m at axon(0.5). Isolates the branched mesher's section
 junction from any channel physics.
 
 ![two_section overlay](../comparisons/two_section/overlay.png)
+
+Matching needed `axial_conductivity_scale` = 100/Ra (0.667) and
+`match_membrane_area = "all"`: the mesh has soma end caps that NEURON
+doesn't count as membrane.
 
 ## hh_single
 
@@ -97,6 +86,13 @@ biphasic dipole (Na sink leading, K source trailing).
 
 ![hh_cylinder overlay](../comparisons/hh_cylinder/overlay.png)
 
+V_e is 0.92–0.97× the line-source estimate out to 111 µm and 0.87–0.89×
+beyond. At 4 µm the FEM's V_e also stays about 0.3 µV negative after the
+AP and recovers over ~10 ms, which the line-source estimate has no
+counterpart for. Ion concentrations shifting next to the membrane, which
+the FEM tracks and the cable equation doesn't, are a likely cause; that
+hasn't been tested.
+
 ## ms_iseg_cylinder
 
 100 µm × 2 µm cylinder with the Mainen & Sejnowski `na`, `kv` and `pas`
@@ -107,7 +103,7 @@ M&S channels without j7's morphology.
 ![ms_iseg_cylinder overlay](../comparisons/ms_iseg_cylinder/overlay.png)
 
 With NEURON's default reversals on both sides (`bio.reversal_source =
-"nmodl_assigned"`), the AP matches to 0.1 mV. The same scenario with
+"nmodl_assigned"`), the AP's peak and AHP match to 0.1 mV. The same scenario with
 cgx's Nernst reversals peaks 13 mV higher with an 11 mV deeper AHP — the
 reversal choice, not the channels, was the difference.
 
@@ -163,8 +159,6 @@ and one section at the 3× cap on membrane scaling instead of four.
 | NEURON | +57.2 mV @ 2.400 ms | +38.4 mV @ 2.550 ms |
 | FEM, one point | +57.2 mV @ 2.425 ms | +34.5 mV @ 2.575 ms |
 | FEM, traced | +57.3 mV @ 2.375 ms | +34.7 mV @ 2.525 ms |
-
-(The figure's V_e panel used the old far-field mesh.)
 
 **The soma peak, 3.7 mV low, is mostly accounted for:**
 
@@ -223,7 +217,7 @@ not traced, so the direction itself is arbitrary.
 most of the cost. A fixed stride diverges at AP onset; reassembling
 whenever V_m moves > 1 mV (`solver.reassemble_lhs_dv_mV`) matches
 per-step reassembly to 0.18 mV with 114 of 200 assemblies
-(`stride_compare.py`):
+(`stride_compare.py`; these runs predate the axon and dendrite moves):
 
 ![LHS reuse policies](../comparisons/ms_j7_diag/stride_compare.png)
 

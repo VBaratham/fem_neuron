@@ -52,11 +52,11 @@ Side-by-side plots for every scenario are in
 
 | Scenario | Result |
 |---|---|
-| Passive cylinder | V_m matches NEURON within 0.3 mV with a graded mesh, 2 mm box and a segment-wide current source; with the default point-like IClamp the steady state sits ~5 mV above NEURON (more focal injection, see `docs/comparisons.md`) |
-| Single-compartment HH | AP peak (+38 mV) and AHP match NEURON; spike ~1 ms later |
-| HH cable | AP propagates; V_e shows the biphasic dipole, tracking LSA |
+| Passive cylinder | V_m within 0.03 mV of NEURON; V_e 0.89–0.93× the line-source estimate from 6 to 180 µm |
+| Single-compartment HH | AP peaks at +38.6 mV at the same time step as NEURON |
+| HH cable | Propagating AP within 0.23 mV of NEURON throughout; V_e 0.87–0.97× the line-source estimate from 4 to 300 µm |
 | FEM-direct V_e validation | LSA on FEM i_mem and LSA on NEURON i_mem agree within 5–7% across r=6 µm to 900 µm |
-| Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
+| Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV. Fat soma + thin axon: within 0.1 mV at the soma and axon, 0.3 mV just past the joint |
 | Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
 | M&S channels on a cylinder | Paper iseg densities (gNa = 3 S/cm²): AP peak and AHP match NEURON to 0.1 mV |
 | **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: initial-segment AP peaks at +57.2 mV in both, FEM one time step (0.025 ms) later, AHP −74.8 vs −75.0 mV; soma peaks at +34.5 mV (NEURON +38.4). The paper's fig1b protocol (0.07 nA) gives one matching AP, 3.3 ms early after a 30 ms ramp to threshold. V_e matches the line-source estimate within 8% before the spike; during it, the soma shadows the axon's V_e by up to 60% on its far side, which line sources miss (Hay's soma casts almost no shadow). See `docs/comparisons.md` for what remains |
@@ -66,8 +66,9 @@ Side-by-side plots for every scenario are in
 
 | Scenario | Status |
 |---|---|
-| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e is mostly 0.8–1.0× the line-source estimate |
-| Spike timing | FEM spikes run ~0.1–1 ms late vs NEURON (first-order implicit-Euler step with the gates operator-split from the potential solve) |
+| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e needs a rerun with probe interpolation (see `docs/comparisons.md`) |
+| BBP L5 TTPC1 pyramidal (239 sections, Neocortical Microcircuit portal) | Runs in NEURON; channels translate and the cell meshes cleanly. First FEM run in progress |
+| Spike timing | On the reconstructed cells spikes come up to 0.1 ms off NEURON's for strong stimuli, and 3.3 ms early on j7 after a 30 ms ramp to threshold. The 25 µs time step causes about half of j7's 3.7 mV soma peak error |
 | Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |
 | Cost | j7 takes ~35 s per 25 µs step with the MUMPS direct solver (see "How fast is it?") |
 
@@ -169,9 +170,9 @@ h.continuerun(20.0)
 For full FEM-vs-NEURON comparison drivers, see `comparisons/`:
 `passive_cylinder`, `two_section`, `hh_single`, `hh_cylinder`,
 `ms_iseg_cylinder` (M&S channels on a cylinder), `ms_j7` / `ms_j7_diag`
-(M&S 1996 reconstructed cell) and `hay2011` (Hay 2011 L5 pyramidal).
-The realistic-cell scenarios fetch their models from ModelDB with a
-one-off `python comparisons/<name>/setup.py`. Run any with:
+(M&S 1996 reconstructed cell), `hay2011` (Hay 2011 L5 pyramidal) and
+`bbp_l5_ttpc1` (Blue Brain L5 thick-tufted pyramidal; CC BY-NC-SA).
+The realistic-cell scenarios fetch their models with a one-off `python comparisons/<name>/setup.py`. Run any with:
 
 ```bash
 python comparisons/runner.py <scenario_name>
@@ -184,8 +185,8 @@ Single-process wall times on an 8-core laptop (dt = 25 µs):
 
 | Scenario | Simulated | NEURON | fem_neuron |
 |---|---|---|---|
-| Passive cylinder | 50 ms | 14 ms | 49 min |
-| HH single compartment | 30 ms | 14 ms | 64 min |
+| Passive cylinder | 50 ms | 14 ms | 19 min |
+| HH single compartment | 30 ms | 14 ms | 35 min |
 | M&S j7 (87 sections, ~30K vertices) | 5 ms | 44 ms | 2.0 h |
 
 For active cells the LHS matrix must be reassembled (and MUMPS
