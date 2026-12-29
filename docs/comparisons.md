@@ -39,14 +39,15 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
 
-> **Every FEM V_e on this page is too small; V_m is not affected.** Past
+> **FEM V_e on this page is too small everywhere except in `ms_j7_diag`'s
+> overlay and "V_e: what the line-source estimate misses".** Past
 > `grade_distance_um` the mesher ignored `h_outer_um`, leaving ~1 mm
-> elements in the far field, and the walls held at 0 V add to the error.
-> With a known current leaving the membrane, the meshes recover 77% (j7)
-> and 46% (Hay) of the exact potential near the soma, 40% and 24% at the
-> farthest probes checked. The size limit is fixed
-> (`tests/test_ecs_far_field.py`): 92–77% on j7, 96–94% if the walls hold
-> the exact values. Larger boxes are being tested; V_e reruns follow.
+> elements in the far field, and the walls held at 0 V were too close. With
+> a known current leaving the membrane, the old meshes recover 77% (j7) and
+> 46% (Hay) of the exact potential near the soma, 40% and 24% at the
+> farthest probes checked. Now: 97–89% on `ms_j7_diag`, 88–80% on Hay
+> (rerun in progress). `tests/test_ecs_far_field.py` guards it. V_m is not
+> affected.
 
 > **Two bugs fixed on 2026-12-28 affect every FEM trace and figure on this
 > page except those of `ms_j7_diag` and `hay2011`; reruns are in progress.**
@@ -159,14 +160,13 @@ and one section at the 3× cap on membrane scaling instead of four.
 
 ![j7 dendrite placement](../comparisons/ms_j7_diag/dendrite_layout_compare.png)
 
-| Dendrites | iseg peak | soma peak | V_e ratio, 20–160 µm | V_e waveform correlation |
-|---|---|---|---|---|
-| NEURON | +57.2 mV @ 2.400 ms | +38.4 mV @ 2.550 ms | 1 | 1 |
-| FEM, one point | +57.2 mV @ 2.425 ms | +34.5 mV @ 2.575 ms | 0.90–1.39 | 0.90–0.99 |
-| FEM, traced | +57.3 mV @ 2.375 ms | +34.7 mV @ 2.525 ms | 0.77–1.27 | 0.95–0.99 |
+| Dendrites | iseg peak | soma peak |
+|---|---|---|
+| NEURON | +57.2 mV @ 2.400 ms | +38.4 mV @ 2.550 ms |
+| FEM, one point | +57.2 mV @ 2.425 ms | +34.5 mV @ 2.575 ms |
+| FEM, traced | +57.3 mV @ 2.375 ms | +34.7 mV @ 2.525 ms |
 
-V_e is peak-to-peak against NEURON's line-source estimate for the same
-layout. Beyond 160 µm the FEM is low in both (0.3–0.6×).
+(The figure's V_e panel used the old far-field mesh.)
 
 **The soma peak, 3.7 mV low, is mostly accounted for:**
 
@@ -189,6 +189,37 @@ at the peak.
 
 The median dendrite is 0.4 mV lower in the FEM. The outlier, `a3_112`,
 tapers from 3.25 to 0.25 µm.
+
+**V_e: what the line-source estimate misses.** Before the spike the FEM's
+V_e is within 4% of NEURON's line-source estimate out to 126 µm and 8% to
+250 µm. During the spike they differ most near the soma.
+`../ve_decomposition.py` puts NEURON's own currents into the FEM's 3D
+geometry to separate the causes:
+
+![j7 V_e decomposition](../comparisons/ms_j7_diag/ve_decomposition.png)
+
+| V_e at 20 µm, opposite the axon | negative peak | peak-to-peak |
+|---|---|---|
+| NEURON currents, line sources | −7.2 µV | 17.3 µV |
+| same, spread over the 3D membrane | −6.6 µV | 17.0 µV |
+| same, cell interior insulating | −2.9 µV | 13.7 µV |
+| FEM | −4.2 µV | 15.5 µV |
+
+Spreading the currents over the real surface hardly matters. The cell body
+does: it blocks current, so V_e from the axon is shadowed on the soma's
+far side and raised on the near side. On a ring around the soma the
+insulating cell changes the negative peak by these factors (NEURON's
+currents in both cases):
+
+| Direction from the axon | 0–40° | 100° | 130° | 160–170° |
+|---|---|---|---|---|
+| 20 µm | 1.0–1.1 | 0.74 | 0.57 | 0.4 |
+| 40 µm | 1.1–1.2 | 0.87 | 0.67 | 0.4–0.5 |
+
+The FEM lies between the two estimates at 20 µm; the rest is its slightly
+different currents, including a spike one time step early. The shadow holds
+on a mesh with 8× the elements (−2.7 instead of −2.9 µV). j7's axon was
+not traced, so the direction itself is arbitrary.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
