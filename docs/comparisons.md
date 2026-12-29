@@ -77,6 +77,15 @@ Single HH compartment, 0.4 nA step.
 
 ![hh_single overlay](../comparisons/hh_single/overlay.png)
 
+V_e peak-to-peak is 0.91–1.00× the line-source estimate, but the shapes
+differ near the cell. In one compartment the total membrane current always
+equals the clamp current, so the line-source V_e is flat through the AP.
+The FEM's drops by 0.4 µV at 28 µm from the axis (8 µm from the membrane)
+after the AP and recovers over 20+ ms; at 100 µm it stays flat. With the
+total current fixed, a slow, local change like this points to ion
+concentrations: Na⁺ enters, K⁺ leaves, and they diffuse at different speeds,
+which sets up a small potential. Not yet tested directly.
+
 ## hh_cylinder
 
 500 µm × 2 µm axon-like cylinder with HH, 21 segments. Brief 1 ms × 1 nA
@@ -90,8 +99,8 @@ V_e is 0.92–0.97× the line-source estimate out to 111 µm and 0.87–0.89×
 beyond. At 4 µm the FEM's V_e also stays about 0.3 µV negative after the
 AP and recovers over ~10 ms, which the line-source estimate has no
 counterpart for. Ion concentrations shifting next to the membrane, which
-the FEM tracks and the cable equation doesn't, are a likely cause; that
-hasn't been tested.
+the FEM tracks and the cable equation doesn't, are a likely cause (see
+`hh_single`); that hasn't been tested.
 
 ## ms_iseg_cylinder
 
