@@ -46,3 +46,7 @@ docs/figs/ms_j7_*.png
 # Internal dev docs kept locally but not in the public release.
 PROJECT_PLAN.md
 docs/results.md
+
+# Variant runs (runner.py --tag); redraw with --tag TAG --replot
+comparisons/*/overlay.*.png
+comparisons/*/ve_decomposition.*.npz
