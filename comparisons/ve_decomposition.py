@@ -60,6 +60,8 @@ def neuron_currents(name: str, out: str) -> None:
             def load_file(*a):
                 r = h.load_file(*a)
                 h.CVode().use_fast_imem(1)
+                if any(s.n3d() == 0 for s in h.allsec()):
+                    h.define_shape()
                 for s in h.allsec():
                     p = np.array([[s.x3d(i), s.y3d(i), s.z3d(i)] for i in range(s.n3d())])
                     arc = np.array([s.arc3d(i) for i in range(s.n3d())]) / s.L
@@ -139,10 +141,22 @@ def transfer_matrices(cur, key: str, secs, probes: np.ndarray):
     starts = {k: cur["a"][v[0]] for k, v in rows.items()}
     stops = {k: cur["b"][v[-1]] for k, v in rows.items()}
     kept = {}
+    unmatched = []       # connector pieces the mesher adds (no NEURON section)
     for i, (a, b) in enumerate(secs):
-        k = min((k for k in order if k not in kept),
-                key=lambda k: np.linalg.norm(a - starts[k]) + np.linalg.norm(b - stops[k]))
-        kept[k] = i
+        gap, k = min(((np.linalg.norm(a - starts[k]) + np.linalg.norm(b - stops[k]), k)
+                      for k in order if k not in kept), default=(np.inf, None))
+        if gap < 3.0:
+            kept[k] = i
+        else:
+            unmatched.append(i)
+    merged = [k for k in order if k not in kept]
+    print(f"{len(kept)} sections matched to the mesh; {len(merged)} merged into "
+          f"neighbours {merged[:6]}; {len(unmatched)} mesh pieces without a section")
+    bare = [k for k, i in kept.items() if not (sec_of == i).any()]
+    if bare:
+        print("sections with no membrane in the mesh:",
+              ", ".join(f"{k} (L {np.linalg.norm(secs[kept[k]][1] - secs[kept[k]][0]):.1f} µm)" for k in bare))
+        kept = {k: i for k, i in kept.items() if k not in bare}
     facets = []
     for j, k in enumerate(names):
         centre = 0.5 * (cur["a"][j] + cur["b"][j])
@@ -152,7 +166,7 @@ def transfer_matrices(cur, key: str, secs, probes: np.ndarray):
             u = np.clip((mid[f] - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
             off = np.abs(u - cur["x"][j]) - cur["w"][j]
             f = f[off <= max(off.min(), 0) + 1e-9]
-        else:   # merged into a neighbour: use the nearest membrane
+        else:   # merged into or buried in a neighbour: use the nearest membrane
             d = np.linalg.norm(mid - centre, axis=1)
             f = np.where(d <= d.min() + 1.0)[0]
         facets.append(f)

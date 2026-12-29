@@ -39,15 +39,13 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
 
-> **FEM V_e on this page is too small everywhere except in `ms_j7_diag`'s
-> overlay and "V_e: what the line-source estimate misses".** Past
-> `grade_distance_um` the mesher ignored `h_outer_um`, leaving ~1 mm
-> elements in the far field, and the walls held at 0 V were too close. With
-> a known current leaving the membrane, the old meshes recover 77% (j7) and
-> 46% (Hay) of the exact potential near the soma, 40% and 24% at the
-> farthest probes checked. Now: 97–89% on `ms_j7_diag`, 88–80% on Hay
-> (rerun in progress). `tests/test_ecs_far_field.py` guards it. V_m is not
-> affected.
+> **`ms_j7`'s FEM V_e, and that in j7's dendrite-placement figure, is too
+> small.** Past `grade_distance_um` the mesher ignored `h_outer_um`,
+> leaving ~1 mm elements in the far field, and the walls held at 0 V were
+> too close. With a known current leaving the membrane, the old j7 mesh
+> recovers 77% of the exact potential near the soma and 40% at 200 µm.
+> `ms_j7_diag` (97–89% now) and `hay2011` (88–80%) have been rerun.
+> `tests/test_ecs_far_field.py` guards it. V_m is not affected.
 
 > **Two bugs fixed on 2026-12-28 affect every FEM trace and figure on this
 > page except those of `ms_j7_diag` and `hay2011`; reruns are in progress.**
@@ -272,6 +270,28 @@ The first run's errors came mostly from the mesh. Each section is
 straightened to a chord whose diameter was set to keep the membrane area,
 and a shorter, fatter section has less axial resistance: 35% less for the
 median Hay section (18% for j7).
+
+At section midpoints the spike's peak is a median 1.7 mV higher in the FEM
+in the 84 basal sections (87% within 5 mV) and 0.8 mV higher in the 109
+apical ones (95% within 5 mV). One 2.1 µm section, `apic[27]`, has no
+membrane in the mesh.
+
+**V_e.** Peak-to-peak V_e is 0.8–1.0× the line-source estimate at most
+probes (0.56× at one, 183 µm); a known current shows this mesh reads
+9–20% low, which accounts for much of that. The FEM waveform is 0.1 ms late,
+like the spike:
+
+![hay2011 V_e decomposition](../comparisons/hay2011/ve_decomposition.png)
+
+Unlike j7, Hay's soma casts almost no shadow: on a ring 25 µm from its
+center the insulating cell changes the negative peak by −13% to +4%,
+against −60% to +20% on j7 at 20 µm. A likely reason, not tested, is that
+j7's strongest currents are in the axon, which the soma hides from one
+side, while Hay's soma is a strong source itself. (Probe distances are from
+the origin; Hay's soma center is at (46, 18, −50) µm.)
+
+NEURON's V_e reference for Hay was also wrong until 2026-12-29: the
+recorder put the axon stubs, which have no 3D points, at the origin.
 
 With `bio.match_membrane_area="all"` straightened sections now keep their
 axial resistance, and every section's membrane is scaled to NEURON's area.

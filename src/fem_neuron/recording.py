@@ -114,6 +114,11 @@ class _NeuronRecorder(_VeRecorder):
         cv = h.CVode()
         cv.use_fast_imem(1)
 
+        # Sections without 3D points (Hay 2011's axon stubs) would all land
+        # at the origin; place them where the FEM mesh has them.
+        if any(int(sec.n3d()) == 0 for sec in h.allsec()):
+            h.define_shape()
+
         seg_vecs: list = []
         v_vecs: list = []
         endpoints: list[np.ndarray] = []

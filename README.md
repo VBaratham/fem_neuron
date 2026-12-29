@@ -59,14 +59,14 @@ Side-by-side plots for every scenario are in
 | Two-section straight cable | Composes into single-equivalent cable; FEM matches to <0.5 mV |
 | Y-junction branched mesh | Symmetric IClamp passes symmetry to <0.1 mV; V_e tracks LSA within 1–4% near-field |
 | M&S channels on a cylinder | Paper iseg densities (gNa = 3 S/cm²): AP peak and AHP match NEURON to 0.1 mV |
-| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: initial-segment AP peaks at +57.2 mV in both, FEM one time step (0.025 ms) later, AHP −74.8 vs −75.0 mV; soma peaks at +34.5 mV (NEURON +38.4). The paper's fig1b protocol (0.07 nA) gives one matching AP, 3.3 ms early after a 30 ms ramp to threshold. V_e matches the line-source estimate within 8% before the spike; during it, the soma shadows the axon's V_e by up to 60% on its far side, which line sources miss. See `docs/comparisons.md` for what remains |
+| **M&S 1996 j7** (87 sections, 6 NMODL channels, HOC-loaded) | 1 nA somatic step: initial-segment AP peaks at +57.2 mV in both, FEM one time step (0.025 ms) later, AHP −74.8 vs −75.0 mV; soma peaks at +34.5 mV (NEURON +38.4). The paper's fig1b protocol (0.07 nA) gives one matching AP, 3.3 ms early after a 30 ms ramp to threshold. V_e matches the line-source estimate within 8% before the spike; during it, the soma shadows the axon's V_e by up to 60% on its far side, which line sources miss (Hay's soma casts almost no shadow). See `docs/comparisons.md` for what remains |
 | NMODL → Python codegen | `fem_nrnivmodl` translates HH, M&S 1996 and all 13 Hay 2011 / BBP-style `.mod` files (Q10 `tadj` factors, Ca currents, NONSPECIFIC currents such as Ih, ion-concentration STATEs such as CaDynamics_E2) |
 
 ### Open problems
 
 | Scenario | Status |
 |---|---|
-| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e rerun pending (far-field mesh bug, fixed) |
+| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e is mostly 0.8–1.0× the line-source estimate |
 | Spike timing | FEM spikes run ~0.1–1 ms late vs NEURON (first-order implicit-Euler step with the gates operator-split from the potential solve) |
 | Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |
 | Cost | j7 takes ~35 s per 25 µs step with the MUMPS direct solver (see "How fast is it?") |
