@@ -41,12 +41,11 @@ FEM_CONFIG = {
         "reassemble_lhs_every": 1000,
         "reassemble_lhs_dv_mV": 1.0,
     },
-    # σ=0.53 matches NEURON's Ra=150 Ω·cm cable gradient on the
-    # two-section pas-only calibration.
-    # The mesh counts the soma's end caps; NEURON doesn't.
+    # 100/Ra. Straightened sections keep their axial resistance and get
+    # NEURON's membrane area.
     "bio": {
-        "axial_conductivity_scale": 0.53,
-        "match_membrane_area": os.environ.get("FEM_MATCH_AREA", "soma"),
+        "axial_conductivity_scale": 0.667,
+        "match_membrane_area": os.environ.get("FEM_MATCH_AREA", "all"),
     },
     "mesh": {
         # cylinder_cone hits "Impossible to mesh periodic surface" on j7;

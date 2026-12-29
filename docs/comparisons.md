@@ -37,7 +37,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | axon at the soma surface, soma area matched: iseg AP +60 vs +57 mV, 0.30 ms late; soma peak +33 vs +38 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (axial conductivity 25% too high; rerun in progress) |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (straightened sections lose axial resistance; fixed, rerun in progress) |
 
 > **IClamp note:** the FEM IClamp delivers current as a localised
 > `f_phi_i` volumetric source in a small ICS region around the IClamp's
@@ -141,9 +141,12 @@ membrane. `bio.match_membrane_area="soma"` (on for `ms_j7`) scales the
 soma's capacitance and channels back to NEURON's area; it removes 0.13 ms
 of delay and 2 mV of soma shortfall, as the NEURON ×1.98 run predicted.
 
+These runs used `axial_conductivity_scale` = 0.53 and equal-area
+straightening; see hay2011 below for why that changed (rerun in progress).
+
 Open items: the spike is still 0.30 ms late, the soma peak 5 mV low, and
 the initial segment repolarises more slowly (−174 vs −254 mV/ms), all
-unexplained. `define_shape()` also slides every traced dendrite tree so
+unexplained; straightening doesn't account for them. `define_shape()` also slides every traced dendrite tree so
 its trunk starts at the center of one soma end (the traced starts are
 6.5–17 µm apart), which runs four of the six trunks 13–15 µm through the
 soma.
@@ -190,12 +193,18 @@ through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 
 The first full run fires one AP like NEURON: soma peak +38.0 mV @ 6.05 ms
 vs +39.5 @ 5.58, and an apical depolarisation (504 µm from the soma) to
-−12.5 mV vs −25.0. Both differences come from the intracellular
-conductivity, which was left unscaled. NEURON with Ra × 0.8 reproduces the
-FEM (+37.8 mV @ 6.08 ms, apical −13.8 mV), and 0.80 is also what j7's
-calibrated 0.53 at Ra = 150 gives for Hay's Ra = 100. Averaging channel
-densities per section moves the apical peak by under 1 mV and the soma's
-end caps move the spike 0.05 ms earlier. A rerun at 0.80 is in progress.
+−12.5 mV vs −25.0. Most of this comes from the mesh. Each section is
+straightened to a chord whose diameter was set to keep the membrane area,
+and a shorter, fatter section has less axial resistance: 35% less for the
+median Hay section (18% for j7). NEURON given those per-section
+resistances spikes at 6.18 ms with an apical peak of −17.9 mV, so they
+account for the delay and over half of the apical difference. Averaging
+channel densities per section moves the apical peak by under 1 mV.
 
-The calibration implies an unscaled conductivity of about 1.25 S/m; cgx's
-ion constants give 1.05. The other ~20% is unexplained.
+With `bio.match_membrane_area="all"` straightened sections now keep their
+axial resistance, and every section's membrane is scaled to NEURON's area.
+The conductivity itself is right: a passive cable's length constant gives
+1.04 S/m at `axial_conductivity_scale` = 1.0 (1.05 from the ion constants)
+and 0.55 at 0.53, so the scale is now 100/Ra (0.667 for j7, 1.0 for Hay).
+The earlier 0.53 for j7 partly compensated for the lost resistance. Rerun
+in progress.

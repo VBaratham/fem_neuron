@@ -1140,7 +1140,9 @@ class _HFacade:
         # — drastically cuts segment count on real reconstructions
         # at the cost of curvature detail (config.mesh.simplify_pt3d_polyline).
         simplify_pt3d = _fem_config.mesh.simplify_pt3d_polyline
+        match_area = _fem_config.bio.match_membrane_area
         section_paths = []
+        membrane_areas_um2: list[float] = []   # NEURON's lateral areas
         meshed_pts: dict[int, np.ndarray] = {}
         for s in kept_sections:
             pt3d_list = extended_pt3d[id(s)]
@@ -1153,18 +1155,30 @@ class _HFacade:
             # pt3dadd wasn't called).
             if (diams <= 0).any() or len(diams) == 0:
                 diams = np.full(len(pts), float(s.diam))
+            seg_len = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+            area = float(np.sum(np.pi * 0.5 * (diams[:-1] + diams[1:]) * seg_len))
+            membrane_areas_um2.append(area)
             if simplify_pt3d and pts.shape[0] > 2:
-                # Scale the endpoint diameters so the chord frustum keeps the
-                # section's lateral membrane area. Endpoints alone shrank
-                # Hay cell1's contour-traced soma (diam 3.8 at both ends,
-                # 18 in the middle) from 1131 to ~280 µm².
-                seg_len = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-                area = float(np.sum(np.pi * 0.5 * (diams[:-1] + diams[1:]) * seg_len))
                 chord = float(np.linalg.norm(pts[-1] - pts[0]))
                 ends = np.array([diams[0], diams[-1]])
-                chord_area = np.pi * chord * 0.5 * float(ends.sum())
                 pts = np.stack([pts[0], pts[-1]])
-                diams = ends * (area / chord_area) if chord_area > 0 else ends
+                if match_area == "all" and s._parent_section is not None:
+                    # Keep the section's axial resistance; its membrane is
+                    # scaled to `area` separately. The equal-area chord is
+                    # shorter and fatter: 35% less resistance for the
+                    # median Hay cell1 section, 18% for M&S j7.
+                    r_axial = float(np.sum(
+                        seg_len / np.maximum(diams[:-1] * diams[1:], 1e-12)))
+                    r_chord = chord / float(ends[0] * ends[1])
+                    scale = np.sqrt(r_chord / r_axial) if r_axial > 0 else 1.0
+                else:
+                    # Scale the endpoint diameters so the chord frustum keeps
+                    # the section's lateral membrane area. Endpoints alone
+                    # shrank Hay cell1's contour-traced soma (diam 3.8 at both
+                    # ends, 18 in the middle) from 1131 to ~280 µm².
+                    chord_area = np.pi * chord * 0.5 * float(ends.sum())
+                    scale = area / chord_area if chord_area > 0 else 1.0
+                diams = ends * scale
             meshed_pts[id(s)] = pts
             section_paths.append(SectionPath(points_um=pts, diameters_um=diams))
 
@@ -1326,9 +1340,10 @@ class _HFacade:
             iclamps=tuple(iclamps_specs),
             sample_positions_um=tuple(tuple(p) for p in sample_xyz) or (),
             sample_section_indices=tuple(sample_sections),
-            area_matched_sections=(
-                tuple(i for i, s in enumerate(kept_sections) if s._parent_section is None)
-                if _fem_config.bio.match_membrane_area == "soma" else ()
+            membrane_areas_um2=tuple(
+                (i, area) for i, (sec, area) in enumerate(zip(kept_sections, membrane_areas_um2))
+                if match_area == "all"
+                or (match_area == "soma" and sec._parent_section is None)
             ),
             probe_positions_um=tuple(self._v_e_probes_um),
             ena_mV=ena_mV,

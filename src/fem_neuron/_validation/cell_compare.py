@@ -52,9 +52,9 @@ class CellScenario:
     # With per-section tags, a sample snaps only to its own section's
     # membrane.
     sample_section_indices: tuple = ()
-    # Indices of sections whose membrane is scaled to NEURON's lateral
+    # (section index, µm²) pairs: scale that section's membrane to this
     # area (config.bio.match_membrane_area).
-    area_matched_sections: tuple = ()
+    membrane_areas_um2: tuple = ()
 
     # V_e probes in the bulk ECS (3D positions in µm). Snapped to the
     # nearest ECS-only DOF (excluding membrane DOFs, whose phi_e is the
@@ -650,26 +650,27 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         }
         problem.set_C_M_per_tag(cm_by_tag)
 
-    if scenario.area_matched_sections and not scenario.per_section_mechanisms:
+    if scenario.membrane_areas_um2 and not scenario.per_section_mechanisms:
         import warnings
         warnings.warn("bio.match_membrane_area has no effect: every section has the "
                       "same single mechanism, so the membrane isn't tagged per section.")
-    elif scenario.area_matched_sections:
+    elif scenario.membrane_areas_um2:
         from fem_neuron.mechanisms.iclamp_neumann import membrane_area_for_tag
         from fem_neuron.mesh.branched import TAG_MEMBRANE_BASE
-        scale = {}
-        for i in scenario.area_matched_sections:
-            sec, tag = scenario.sections[i], TAG_MEMBRANE_BASE + i
-            seg_len = np.linalg.norm(np.diff(sec.points_um, axis=0), axis=1)
-            d = sec.diameters_um
-            target = float(np.sum(np.pi * 0.5 * (d[:-1] + d[1:]) * seg_len))
-            meshed = membrane_area_for_tag(problem, tag) * 1e12
-            if meshed > 0:
-                scale[tag] = target / meshed
-                if problem.mesh.comm.rank == 0:
-                    print(f"[fem_neuron] membrane of tag {tag}: meshed {meshed:.0f} µm², "
-                          f"scaled ×{scale[tag]:.3f} to {target:.0f} µm²", flush=True)
+        meshed = {i: membrane_area_for_tag(problem, TAG_MEMBRANE_BASE + i) * 1e12
+                  for i, _ in scenario.membrane_areas_um2}
+        # Cap at 3x: a mostly buried section shouldn't pour its whole
+        # current through a sliver.
+        scale = {TAG_MEMBRANE_BASE + i: min(area / meshed[i], 3.0)
+                 for i, area in scenario.membrane_areas_um2 if meshed[i] > 0}
         problem.set_membrane_area_scale(scale)
+        if problem.mesh.comm.rank == 0 and scale:
+            q = np.percentile(list(scale.values()), [0, 50, 100])
+            print(f"[fem_neuron] membrane area matched on {len(scale)} sections: "
+                  f"{sum(meshed.values()):.0f} µm² meshed, "
+                  f"{sum(a for _, a in scenario.membrane_areas_um2):.0f} in NEURON; "
+                  f"factors min/median/max {q[0]:.2f}/{q[1]:.2f}/{q[2]:.2f}, "
+                  f"{sum(v == 3.0 for v in scale.values())} capped", flush=True)
 
     problem.use_implicit_g_LHS = bool(_fem_config.solver.cn_implicit_g)
     problem.setup_variational_form()

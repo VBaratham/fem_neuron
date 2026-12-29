@@ -377,8 +377,8 @@ class BioConfig(_OptionGroup):
     # S/m. Real cytoplasm has effective D ~0.4-0.6× free water due to
     # macromolecular crowding and tortuosity (Kushmerick & Podolsky
     # 1969; Mastro et al. 1984). NEURON's empirical Ra=150 Ω·cm
-    # corresponds to σ_i = 0.667 S/m; matching NEURON's cable gradient
-    # empirically takes 0.53 (0.80 for Ra=100). Default 1.0 = leave cgx D's
+    # corresponds to σ_i = 0.667 S/m; 100/Ra matches it (a passive
+    # cable's length constant gives σ_i = 1.04 S/m at scale 1.0). Default 1.0 = leave cgx D's
     # untouched.
     axial_conductivity_scale: float = 1.0
     reversal_source: str = "mechanism"
@@ -386,7 +386,7 @@ class BioConfig(_OptionGroup):
 
     _CHOICES: ClassVar = {
         "reversal_source": ("mechanism", "nernst", "nmodl_assigned"),
-        "match_membrane_area": ("off", "soma"),
+        "match_membrane_area": ("off", "soma", "all"),
     }
     _HELP: ClassVar = {
         "reversal_source": (
@@ -405,14 +405,18 @@ class BioConfig(_OptionGroup):
             "currents so its membrane totals NEURON's lateral area "
             "(pi*diam*L). The mesh also counts the soma cylinder's end "
             "caps, which doubles M&S j7's soma membrane (1543 vs 779 "
-            "µm²). The shape is unchanged. Needs per-section mechanisms. "
+            "µm²). The shape is unchanged. 'all': every section, which also "
+            "restores membrane buried at joints; straightened sections "
+            "(mesh.simplify_pt3d_polyline) then keep their axial "
+            "resistance instead of their area. Needs per-section mechanisms. "
             "'off' (default): use the meshed area."
         ),
         "axial_conductivity_scale": (
             "Multiplier on the intracellular ion diffusion coefficients "
             "(D_Na, D_K, D_Cl), hence on σ_i; the ECS keeps cgx's values. "
-            "Calibrated against NEURON: 0.53 for Ra=150 Ω·cm, 0.80 for "
-            "Ra=100 (i.e. 80/Ra). Also slows ionic mass transport — for short "
+            "The unscaled σ_i is 1.05 S/m, so with 12-sided sections "
+            "(0.955 of the circle's area) 100/Ra matches NEURON's Ra in "
+            "Ω·cm. Also slows ionic mass transport — for short "
             "simulations (M&S 40 ms diagnostics) this is fine; for "
             "long ion-homeostasis runs keep at 1.0."
         ),

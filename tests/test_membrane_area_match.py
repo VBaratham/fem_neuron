@@ -48,3 +48,44 @@ def test_soma_caps_removed_from_membrane_load():
     # Uncorrected, both 24 µm caps leak too.
     caps = 2e-3 * 2 * np.pi * 12**2
     assert _soma_response("off") == pytest.approx(expected * lateral / (lateral + caps), rel=0.05)
+
+
+def test_straightened_section_keeps_resistance_and_membrane(monkeypatch):
+    """match_membrane_area='all': a wiggly dendrite meshed as its chord."""
+    from fem_neuron import _h
+    from fem_neuron.config import config
+
+    seen = {}
+
+    def fake_run(scenario, **kwargs):
+        seen["scenario"] = scenario
+        raise RuntimeError("stop before meshing")
+
+    import fem_neuron._validation.cell_compare as cc
+    monkeypatch.setattr(cc, "run_fem_cell", fake_run)
+    h = _h._HFacade()
+    soma, dend = h.Section(name="soma"), h.Section(name="dend")
+    dend.connect(soma(1))
+    for x in (0.0, 20.0):
+        h.pt3dadd(x, 0.0, 0.0, 20.0, sec=soma)
+    pts = [(20, 0, 0, 3), (30, 10, 0, 1), (40, 0, 0, 2), (50, 10, 0, 1), (60, 0, 0, 1.5)]
+    for p in pts:
+        h.pt3dadd(*map(float, p), sec=dend)
+    soma.insert("pas")
+    dend.insert("hh")
+    v = h.Vector().record(dend(0.5)._ref_v)  # noqa: F841
+    with config.override({"mesh": {"simplify_pt3d_polyline": True},
+                          "bio": {"match_membrane_area": "all"}}):
+        h.finitialize(-65.0)
+        with pytest.raises(RuntimeError, match="stop before meshing"):
+            h.continuerun(0.1)
+
+    p = np.array(pts, dtype=float)
+    seg = np.linalg.norm(np.diff(p[:, :3], axis=0), axis=1)
+    d = p[:, 3]
+    path = seen["scenario"].sections[1]
+    assert len(path.points_um) == 2
+    chord, (d0, d1) = 40.0, path.diameters_um
+    assert chord / (d0 * d1) == pytest.approx(np.sum(seg / (d[:-1] * d[1:])))
+    areas = dict(seen["scenario"].membrane_areas_um2)
+    assert areas[1] == pytest.approx(np.sum(np.pi * seg * (d[:-1] + d[1:]) / 2))

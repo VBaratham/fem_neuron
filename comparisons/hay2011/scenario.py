@@ -42,11 +42,11 @@ META = {
         # Reassemble the matrix only when V_m has moved > 1 mV.
         "solver": {"direct_solver": True,
                    "reassemble_lhs_every": 1000, "reassemble_lhs_dv_mV": 1.0},
-        # Ra=100 Ω·cm: j7's calibrated 0.53 at Ra=150 scales to 0.80. The
-        # mesh counts the soma's end caps; NEURON doesn't.
+        # 100/Ra. Straightened sections keep their axial resistance and
+        # get NEURON's membrane area.
         # Hay's HOC sets ek=-85, ena=50; use them as NEURON does.
-        "bio": {"axial_conductivity_scale": 0.80, "reversal_source": "nmodl_assigned",
-                "match_membrane_area": "soma"},
+        "bio": {"axial_conductivity_scale": 1.0, "reversal_source": "nmodl_assigned",
+                "match_membrane_area": "all"},
         "mesh": {
             "primitive_shape": "polygonal_prism",
             "simplify_pt3d_polyline": True,
