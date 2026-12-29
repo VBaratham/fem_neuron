@@ -141,14 +141,26 @@ lowers the peak by 3 mV and the AHP by 2 mV; the fused axon accounts for
 the delay. All runs use `axial_conductivity_scale` = 100/Ra and
 `match_membrane_area = "all"` (see hay2011).
 
-Open item: the soma peak is 3.9 mV low. Four sections that lie
-mostly inside others hit the 3× cap on membrane scaling, and two dendrites
-are still fused about 16 µm from the soma's center. Both come from
-`define_shape()` starting all six dendrites at one point.
-`FEM_DENDRITES=traced` moves each tree back to its traced position: no false
-contacts, one capped section, and the same V_m in NEURON. FEM test in
-progress. V_e peak-to-peak is 0.9–1.4× the line-source
-estimate within 160 µm.
+**Dendrite placement.** `define_shape()` also starts all six dendrites at
+one point, which runs four trunks through the soma and leaves two fused
+about 16 µm from its center. `FEM_DENDRITES=traced` moves each tree back to
+where it was traced (off by default). The mesh then has no false contacts
+and one section at the 3× cap on membrane scaling instead of four.
+`dendrite_layout_compare.py`:
+
+![j7 dendrite placement](../comparisons/ms_j7_diag/dendrite_layout_compare.png)
+
+| Dendrites | iseg peak | soma peak | V_e ratio, 20–160 µm | V_e waveform correlation |
+|---|---|---|---|---|
+| NEURON | +57.2 mV @ 2.400 ms | +38.4 mV @ 2.550 ms | 1 | 1 |
+| FEM, one point | +57.2 mV @ 2.425 ms | +34.5 mV @ 2.575 ms | 0.90–1.39 | 0.90–0.99 |
+| FEM, traced | +57.3 mV @ 2.375 ms | +34.7 mV @ 2.525 ms | 0.77–1.27 | 0.95–0.99 |
+
+V_e is peak-to-peak against NEURON's line-source estimate for the same
+layout. Beyond 160 µm the FEM is low in both (0.3–0.6×).
+
+Open item: the soma peak is still 3.7 mV low, so neither the fused
+dendrites nor the capped sections explain it.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
