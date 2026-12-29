@@ -27,6 +27,8 @@ PROBES_UM = tuple((float(r), 0.0, 0.0) for r in np.geomspace(20.0, 300.0, 12))
 
 STIM_DELAY_MS, STIM_DUR_MS, STIM_AMP_NA = 2.0, 5.0, 1.9
 V_INIT_MV = -71.2
+# Heading of the traced axon's first 26 µm in the .asc file.
+AXON_DIR = np.array([4.8, -25.5, 5.1]) / np.linalg.norm([4.8, -25.5, 5.1])
 # FEM_TSTOP_MS shortens the run (e.g. a smoke test on the cached mesh).
 TSTOP_MS = float(os.environ.get("FEM_TSTOP_MS", "12.0"))
 APICAL_SITE = "apic[64]"
@@ -54,6 +56,9 @@ META = {
             # when straightening the parent leaves a gap.
             "disconnected_ics_max_bridge_um": 50.0,
             "joint_overlap": "all",
+            # Three pairs of dendrites touch: two because sections are
+            # straightened, one in the reconstruction itself.
+            "min_clearance_um": 1.0,
             "refined_section_diam_threshold_um": 0.0,
             # Walls at 0 V, 4 mm away; elements grow 0.67 µm per µm from
             # the membrane.
@@ -77,6 +82,17 @@ def _wrapper_hoc() -> str:
         'load_file("template.hoc")',
         "objref cell, st",
         "cell = new cADpyr232_L5_TTPC1_0fb1ca4724(0)",
+        "diam_ax = cell.axon[0].diam",   # both stubs
+        # The axon stubs have no 3D points, and define_shape() runs them up
+        # the apical trunk, where the mesher fuses the two. Attach them to
+        # the soma's lower end instead, along the traced axon. NEURON's
+        # spike peaks move by at most 0.03 mV.
+        "cell.axon[0] disconnect()",
+        "cell.soma[0] connect cell.axon[0](0), 0",
+        "cell.soma[0] { sx = x3d(0)  sy = y3d(0)  sz = z3d(0) }",
+        *(f"cell.axon[{i}] {{ pt3dclear() " + " ".join(
+            "pt3dadd(sx + {:.4f}, sy + {:.4f}, sz + {:.4f}, diam_ax)".format(*(AXON_DIR * 30.0 * k))
+            for k in (i, i + 0.5, i + 1)) + " }" for i in (0, 1)),
         "cell.soma st = new IClamp(0.5)",
         f"st.del = {STIM_DELAY_MS}",
         f"st.dur = {STIM_DUR_MS}",

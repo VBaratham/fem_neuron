@@ -56,9 +56,8 @@ class CellScenario:
     # area (config.bio.match_membrane_area).
     membrane_areas_um2: tuple = ()
 
-    # V_e probes in the bulk ECS (3D positions in µm). Snapped to the
-    # nearest ECS-only DOF (excluding membrane DOFs, whose phi_e is the
-    # membrane-side trace and is not bulk ECS).
+    # V_e probes in the bulk ECS (3D positions in µm). Interpolated
+    # linearly in the ECS cell containing each probe.
     probe_positions_um: tuple[tuple[float, float, float], ...] = ()
 
     # Mesh sizing (graded gmsh). When any of these is None, the runner
@@ -341,7 +340,7 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
     from fem_neuron.config import config as _fem_config
 
     from fem_neuron._validation.recording import (
-        _PhiMRecorder, _RecordingSolverKNPEMI, _locate_ecs_dofs_at_probes,
+        _PhiMRecorder, _RecordingSolverKNPEMI, _ecs_probe_interpolation,
     )
 
     # Build the mesh — fields with None defaults pull from the config
@@ -745,12 +744,13 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         sample_dofs = np.zeros(0, dtype=np.int32)
         snapped_um = np.zeros((0, 3), dtype=np.float64)
         sample_owns_mask = np.zeros(0, dtype=bool)
-    # Optional V_e probe DOFs in the bulk ECS (excluding membrane DOFs).
+    # Optional V_e probes in the bulk ECS.
     probe_dofs: np.ndarray | None = None
+    probe_weights: np.ndarray | None = None
     probe_xyz_actual_um: np.ndarray | None = None
     if scenario.probe_positions_um:
         probe_xyz_um = np.asarray(scenario.probe_positions_um, dtype=np.float64)
-        probe_dofs, probe_xyz_actual_um = _locate_ecs_dofs_at_probes(
+        probe_dofs, probe_weights, probe_xyz_actual_um = _ecs_probe_interpolation(
             problem, probe_xyz_um,
         )
 
@@ -766,7 +766,8 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         )
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
-        probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+        probe_dofs=probe_dofs, probe_weights=probe_weights,
+        slice_extractor=slice_extractor,
         owns_mask=sample_owns_mask,
     )
     solver = _RecordingSolverKNPEMI(

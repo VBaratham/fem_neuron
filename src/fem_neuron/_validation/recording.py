@@ -1,10 +1,12 @@
 """Shared FEM-validation utilities: ECS-probe DOF lookup, per-step
 recorder, and the solve loop driver used by the comparison harnesses.
 
-Three building blocks:
+Building blocks:
 
   * ``_locate_ecs_dofs_at_probes`` — given 3D probe coords (µm), find
     the closest membrane-DOF/ECS-DOF for V_e recording.
+  * ``_ecs_probe_interpolation`` — phi_e at the probe itself, interpolated
+    in the ECS cell that contains it.
   * ``_PhiMRecorder`` — accumulates V_m, phi_i, phi_e, ICS/ECS
     concentrations, codegen mech state at sample DOFs each timestep.
   * ``_RecordingSolverKNPEMI`` — wraps cgx's ``SolverKNPEMI`` to expose
@@ -71,6 +73,62 @@ def _locate_ecs_dofs_at_probes(
     return dofs, actual_um
 
 
+def _ecs_probe_interpolation(problem, probe_xyz_um: np.ndarray):
+    """Linear interpolation of phi_e at each probe, from the ECS cell it is in.
+
+    Returns (dofs, weights, xyz_um): V_e = sum(phi_e[dofs] * weights, axis=1),
+    summed over MPI ranks. A probe outside the ECS (inside the cell body)
+    falls back to the nearest ECS DOF; ``xyz_um`` holds where each value is
+    really read.
+    """
+    import dolfinx
+    from mpi4py import MPI
+    fs = problem.wh[1][problem.N_ions].function_space
+    mesh, tdim = problem.mesh, problem.mesh.topology.dim
+    xyz_um = np.array(probe_xyz_um, dtype=np.float64).reshape(-1, 3)
+    n, comm = len(xyz_um), mesh.comm
+    cells = np.sort(problem.subdomains.indices[problem.subdomains.values == 2])
+    coords = fs.tabulate_dof_coordinates()
+    if fs.dofmap.cell_dofs(0).size != tdim + 1:
+        raise NotImplementedError("probe interpolation needs linear elements")
+    dofs = np.zeros((n, tdim + 1), dtype=np.int64)
+    weights = np.zeros((n, tdim + 1))
+    inside = np.zeros(n, dtype=bool)
+    tree = dolfinx.geometry.bb_tree(mesh, tdim, entities=cells.astype(np.int32),
+                                    padding=1e-12)
+    hits = dolfinx.geometry.compute_collisions_points(tree, xyz_um * 1e-6)
+    for i in range(n):
+        best = -1e-6   # tolerance: barycentric coordinates are 0..1
+        for c in hits.links(i):
+            d = fs.dofmap.cell_dofs(int(c))
+            x = coords[d]
+            lam = np.linalg.solve((x[1:] - x[0]).T, xyz_um[i] * 1e-6 - x[0])
+            lam = np.r_[1.0 - lam.sum(), lam]
+            if lam.min() > best:
+                best, dofs[i], weights[i], inside[i] = lam.min(), d, lam, True
+    # One rank per probe; the others contribute nothing.
+    winner = np.empty(n, dtype=np.int64)
+    comm.Allreduce(np.where(inside, comm.rank, comm.size).astype(np.int64), winner, op=MPI.MIN)
+    weights[winner != comm.rank] = 0.0
+    outside = np.flatnonzero(winner == comm.size)
+    if len(outside):
+        cand = np.unique(np.concatenate([fs.dofmap.cell_dofs(int(c)) for c in cells]))
+        cand = cand[cand < fs.dofmap.index_map.size_local]
+        for i in outside:
+            r = np.linalg.norm(coords[cand] - xyz_um[i] * 1e-6, axis=1)
+            k = int(np.argmin(r)) if len(r) else 0
+            dist, rank = comm.allreduce((float(r[k]) if len(r) else np.inf, comm.rank), op=MPI.MINLOC)
+            snapped = None
+            if rank == comm.rank:
+                dofs[i], weights[i] = cand[k], [1.0] + [0.0] * tdim
+                snapped = coords[cand[k]] * 1e6
+            asked, xyz_um[i] = xyz_um[i].copy(), comm.bcast(snapped, root=rank)
+            if comm.rank == 0:
+                print(f"[fem_neuron] V_e probe {asked.round(1).tolist()} µm is not in the "
+                      f"extracellular space; reading {dist * 1e6:.1f} µm away", flush=True)
+    return dofs, weights, xyz_um
+
+
 class _PhiMRecorder:
     """Stores phi_m_prev, phi_i, phi_e, plus per-ion ICS/ECS concentrations
     at sample_dofs each timestep.
@@ -82,11 +140,14 @@ class _PhiMRecorder:
 
     def __init__(self, problem, sample_dofs: np.ndarray, n_steps: int,
                  probe_dofs: np.ndarray | None = None,
+                 probe_weights: np.ndarray | None = None,
                  slice_extractor=None,
                  owns_mask: np.ndarray | None = None):
         self.problem = problem
         self.sample_dofs = sample_dofs
         self.probe_dofs = probe_dofs if probe_dofs is not None else np.zeros(0, dtype=np.int32)
+        # None: probe_dofs holds one DOF per probe, else (probes, 4) with weights.
+        self.probe_weights = probe_weights
         self.slice_extractor = slice_extractor
         self.slice_snapshots: list = [] if slice_extractor is not None else []
         self.n_steps = n_steps
@@ -152,9 +213,10 @@ class _PhiMRecorder:
         self.phi_i_xt_V[:, si] = p.wh[0][p.N_ions].x.array[safe] * self.owns_mask
         self.phi_e_xt_V[:, si] = p.wh[1][p.N_ions].x.array[safe] * self.owns_mask
         if len(self.probe_dofs) > 0:
-            self.V_e_probe_xt_V[:, si] = (
-                p.wh[1][p.N_ions].x.array[self.probe_dofs]
-            )
+            v = p.wh[1][p.N_ions].x.array[self.probe_dofs]
+            if self.probe_weights is not None:
+                v = p.mesh.comm.allreduce(np.sum(v * self.probe_weights, axis=1))
+            self.V_e_probe_xt_V[:, si] = v
         for k in range(self.n_ions):
             self.c_i_xt[k, :, si] = p.wh[0][k].x.array[safe] * self.owns_mask
             self.c_e_xt[k, :, si] = p.wh[1][k].x.array[safe] * self.owns_mask

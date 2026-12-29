@@ -86,6 +86,7 @@ class MeshConfig(_OptionGroup):
     optimize_threshold: float = 0.3
     simplify_pt3d_polyline: bool = False
     joint_overlap: str = "repair"
+    min_clearance_um: float = 0.0
     h_membrane_um: float = 1.5
     h_outer_um: float = 80.0
     grade_distance_um: float | None = None
@@ -145,6 +146,12 @@ class MeshConfig(_OptionGroup):
             "orphans). 'refine_local' uses a finer h locally so the "
             "section IS mesh-able (justified for signal-relevant "
             "sub-µm features like nodes-of-Ranvier)."
+        ),
+        "min_clearance_um": (
+            "Where two sections pass within half this distance of each "
+            "other (surface to surface), bend one until they are this far "
+            "apart, so the boolean fuse doesn't join them. Section ends "
+            "stay put. 0 = off."
         ),
         "joint_overlap": (
             "How angled section joints are made to overlap in volume "

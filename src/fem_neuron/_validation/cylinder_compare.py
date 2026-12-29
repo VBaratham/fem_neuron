@@ -455,11 +455,12 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
 
     # Optional V_e probe locations (3D positions in ECS, for LFPy comparison)
     probe_dofs: np.ndarray | None = None
+    probe_weights: np.ndarray | None = None
     probe_xyz_actual_um: np.ndarray | None = None
     if scenario.probe_positions_um:
         probe_xyz_um = np.asarray(scenario.probe_positions_um, dtype=np.float64)
-        probe_dofs, probe_xyz_actual_um = _locate_ecs_dofs_at_probes(
-            problem, probe_xyz_um
+        probe_dofs, probe_weights, probe_xyz_actual_um = _ecs_probe_interpolation(
+            problem, probe_xyz_um,
         )
 
     slice_extractor = None
@@ -476,7 +477,8 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     # Custom solver loop with per-step recording
     recorder = _PhiMRecorder(
         problem, sample_dofs, n_steps,
-        probe_dofs=probe_dofs, slice_extractor=slice_extractor,
+        probe_dofs=probe_dofs, probe_weights=probe_weights,
+        slice_extractor=slice_extractor,
         owns_mask=owns_mask,
     )
     solver = _RecordingSolverKNPEMI(
@@ -497,7 +499,7 @@ def run_fem(scenario: CylinderScenario, work_dir: Path,
     if scenario.probe_positions_um:
         extra["V_e_probe_xt_V"] = recorder.V_e_probe_xt_V.copy()
         extra["probe_positions_um_requested"] = np.asarray(scenario.probe_positions_um)
-        extra["probe_positions_um_actual"] = probe_xyz_actual_um  # snapped-to-DOF locations
+        extra["probe_positions_um_actual"] = probe_xyz_actual_um
     if slice_extractor is not None:
         extra["slice_snapshots"] = recorder.slice_snapshots
         extra["slice_extractor"] = slice_extractor
@@ -587,6 +589,7 @@ def _locate_membrane_dofs_along_axis(
 # Shared utilities moved to ``recording.py``; preserved as re-exports
 # so existing imports (and the experiments/ scripts) continue to work.
 from fem_neuron._validation.recording import (
+    _ecs_probe_interpolation,
     _locate_ecs_dofs_at_probes,
     _PhiMRecorder,
     _RecordingSolverKNPEMI,

@@ -1224,6 +1224,19 @@ class _HFacade:
                     f"{bridge_threshold:g} µm)"
                 )
 
+        clearance = _fem_config.mesh.min_clearance_um
+        if clearance > 0:
+            from fem_neuron.mesh.clearance import separate_paths
+            root = next(i for i, s in enumerate(kept_sections) if s._parent_section is None)
+            section_paths, moves = separate_paths(section_paths, clearance, root)
+            for i, s in enumerate(kept_sections):
+                meshed_pts[id(s)] = np.asarray(section_paths[i].points_um)
+            names = [s.name() for s in kept_sections] + [
+                f"{s.name()} connector" for s in bridged_children]
+            for i, j, dist in moves:
+                print(f"[fem_neuron.config.mesh] bent {names[i]} {dist:.1f} µm "
+                      f"away from {names[j]}")
+
         # IClamp positions: build per-IClamp specs (multi-IClamp support).
         # Each clamp carries (section, x, amp, delay, dur); we map each to
         # an iclamps entry consumed by cell_compare's IClamp loop.
