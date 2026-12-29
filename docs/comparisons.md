@@ -36,7 +36,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.2 / +57.2 mV, one time step (0.025 ms) late, AHP −74.8 / −75.0 mV; soma peak +34.5 / +38.4 mV |
-| `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
+| `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
 
 > **Every FEM V_e on this page is too small; V_m is not affected.** Past
@@ -201,27 +201,25 @@ per-step reassembly to 0.18 mV with 114 of 200 assemblies
 ## ms_j7
 
 The paper's fig1b protocol on the same cell: 0.07 nA at the soma from
-t = 5 ms. **These numbers predate the fixes above (axon still fused);
-rerun in progress.**
+t = 5 ms, with the axon clear and the dendrites at their traced positions.
 
 ![j7 fig1b protocol](../comparisons/ms_j7/fig1b_compare.png)
 
-| Run | iseg peak | soma peak | iseg fastest fall |
+| Run | iseg peak | iseg min after AP | soma peak |
 |---|---|---|---|
-| NEURON, 0.070 nA | +54.8 mV @ 39.23 ms | +33.8 mV | −226 mV/ms |
-| NEURON, 0.074 nA | +54.9 mV @ 36.25 ms | +34.0 mV | −227 mV/ms |
-| FEM, 0.070 nA | +55.5 mV @ 36.25 ms | +28.3 mV | −175 mV/ms |
+| NEURON, 0.070 nA | +54.8 mV @ 39.23 ms | −73.7 mV | +33.8 mV |
+| NEURON, 0.074 nA | +54.9 mV @ 36.25 ms | −73.8 mV | +34.0 mV |
+| FEM, 0.070 nA, axon fused to a dendrite | +55.5 mV @ 36.25 ms | −66.0 mV | +28.3 mV |
+| FEM, 0.070 nA | +55.1 mV @ 35.98 ms | −74.0 mV | +30.4 mV |
 
-The slow ramp to threshold makes spike time very sensitive to drive: 6%
-more current moves NEURON's spike by the same 3 ms. NEURON's own time-step
-error is small here (0.15 ms between dt = 25 and 5 µs).
-
-Open items: the FEM soma peak is 5.5 mV low, the initial segment's AHP
-stops near −66 mV instead of −74 mV. V_e around the spike is 1.8× the
-line-source value at 20 µm (2.1× at 100 µm) because
-`axial_conductivity_scale` = 0.53 was also applied to the extracellular
-space (1/0.53 = 1.9); fixed since, rerun pending. `fig1b_compare.py` makes the
-figure; the NEURON traces for it run to 45 ms.
+The spike's shape at the initial segment matches; it comes 3.3 ms early.
+The cell creeps toward threshold for 30 ms, which amplifies small
+differences: in NEURON, 3% less leak brings the spike 1.0 ms forward, 2%
+more Na 0.9 ms, 6% more current 3 ms, and the FEM's straightened
+dendrites, 12-sided sections and opening resistance 0.8 ms. The FEM soma
+is 0.2 mV ahead at 20 ms and 0.6 mV at 30 ms. Which few-percent
+mismatch does that is open, so spike time here is a poor measure of
+accuracy; `ms_j7_diag` is the better one.
 
 ## hay2011
 

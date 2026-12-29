@@ -2,7 +2,7 @@
 
 Left: the whole run, plus NEURON at the current that reproduces the FEM's
 spike time. Right: the same spikes aligned on the initial-segment peak.
-Needs trace_{neuron,fem}.fig1b.npz (``runner.py ms_j7 --tag fig1b``).
+Needs trace_fem.fig1b_traced.npz (``runner.py ms_j7 --tag fig1b_traced``).
 
 Usage::
     python comparisons/ms_j7/fig1b_compare.py --neuron   # NEURON to 45 ms
@@ -23,7 +23,7 @@ KEYS = ("t_ms", "v_mV", "v_soma_mV", "v_hill_mV", "v_e_uV", "probes_um")
 RUNS = [
     ("trace_neuron.fig1b_0.07.npz", "NEURON, 0.070 nA", "#2a78d6", "-"),
     ("trace_neuron.fig1b_0.074.npz", "NEURON, 0.074 nA", "#2a78d6", (0, (1, 1.5))),
-    ("trace_fem.fig1b.npz", "FEM, 0.070 nA", "#eb6834", "-"),
+    ("trace_fem.fig1b_traced.npz", "FEM, 0.070 nA", "#eb6834", "-"),
 ]
 
 
