@@ -1,12 +1,10 @@
-"""Membrane tagging and axon placement on the M&S j7 diagnostic.
+"""j7, 1 nA: what separating the axon from a dendrite does.
 
-Overlays NEURON with four FEM runs: membrane tagged by nearest
-centerline (``trace_fem.oldtags.npz``), by the surface it lies on
-(``trace_fem.tagfix.npz``), the latter with the untraced axon slid
-11.3 µm out to the soma surface (``trace_fem.axonshift.npz``), and that
-with the soma membrane scaled to NEURON's area (``trace_fem.somaarea.npz``).
-``--neuron-caps`` writes ``trace_neuron.somacaps.npz``, the reverse test:
-NEURON with the FEM soma's area, end caps included (not plotted).
+``trace_fem.clampfix.npz``: the axon runs along +y and is fused to a
+dendrite 43 µm out (FEM_AXON_ANGLE_DEG=0). ``trace_fem.axonfree.npz``: the
+axon turned 70° about the soma's axis (the default), with the HOC's ena/ek.
+``--neuron-caps`` writes ``trace_neuron.somacaps.npz``: NEURON with the
+soma's end caps counted as membrane (not plotted).
 
 Usage::
     python comparisons/ms_j7_diag/axon_shift_compare.py [--neuron-caps]
@@ -26,11 +24,9 @@ import matplotlib.pyplot as plt
 HERE = Path(__file__).resolve().parent
 SURFACE, INK, INK_MUTED, GRID = "#fcfcfb", "#1f1f1e", "#6b6a64", "#e4e3de"
 RUNS = [  # (file, label, color, dash)
-    ("trace_neuron.tagfix.npz", "NEURON", "#2a78d6", "-"),
-    ("trace_fem.oldtags.npz", "FEM, old tagging", "#6250d6", (0, (4, 2))),
-    ("trace_fem.tagfix.npz", "FEM, fixed tagging", "#1baf7a", "-"),
-    ("trace_fem.axonshift.npz", "FEM, fixed tagging + axon moved", "#eb6834", (0, (4, 2))),
-    ("trace_fem.somaarea.npz", "FEM, + soma area matched", "#eb6834", "-"),
+    ("trace_neuron.axonfree.npz", "NEURON", "#2a78d6", "-"),
+    ("trace_fem.clampfix.npz", "FEM, axon fused to a dendrite", "#1baf7a", (0, (4, 2))),
+    ("trace_fem.axonfree.npz", "FEM, axon clear", "#eb6834", "-"),
 ]
 SITES = [("v_mV", "initial segment"), ("v_hill_mV", "hillock"), ("v_soma_mV", "soma")]
 FEM_SOMA_UM2 = 1543.0   # meshed j7 soma surface, side + both end caps

@@ -35,29 +35,21 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_single` | single HH compartment | AP peak/AHP match; ~1 ms later |
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP; biphasic V_e dipole |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV, spike 0.03 ms early |
-| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | axon at the soma surface, soma area matched: iseg AP +60 vs +57 mV, 0.30 ms late; soma peak +33 vs +38 mV |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.2 / +57.2 mV, one time step (0.025 ms) late, AHP −74.8 / −75.0 mV; soma peak +34.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (straightened sections lose axial resistance; fixed, rerun in progress) |
 
-> **IClamp bug, fixed 2026-12-28. Every FEM trace and figure on this page
-> predates the fix.** The clamp current filled a sphere around the clamp
-> whose radius was the section's *diameter*, so it also entered attached
-> sections (about 9% of the injected volume on j7 and Hay lay outside the
-> soma). It also switched on one time step early. On a passive soma +
-> initial segment + myelin, the voltage drop along the myelin was 4.4 mV
-> instead of NEURON's 14.7; it is now 14.7
-> (`tests/test_iclamp_confined.py`). The leak turned out not to be what
-> delays j7's spike.
+> **Two bugs fixed on 2026-12-28 affect every FEM trace and figure on this
+> page except `ms_j7_diag`'s; reruns are in progress.**
 >
-> **j7's axon was fused to a dendrite in every run on this page.** Along
-> +y the axon passes a dendrite 43 µm out, and the mesher joined them,
-> loading the initial segment with a dendrite tree. The untraced axon is
-> now turned 70° about the soma's axis on both backends, and the mesher
-> warns about such contacts (Hay cell1 has none; j7 has one more, between
-> two dendrites beside the soma). A soma + axon with j7's channels and no
-> dendrites matches NEURON: initial-segment peak +58.4 / +58.3 mV, minimum
-> −89.7 / −89.8 mV. Reruns are in progress; the explanations below for the
-> remaining mismatches will change.
+> - *IClamp leak.* The clamp current filled a sphere whose radius was the
+>   section's *diameter*, so it entered attached sections too (about 9% of
+>   the injected volume on j7 and Hay), and it switched on one step early.
+>   On a passive soma + initial segment + myelin the voltage drop along the
+>   myelin was 4.4 mV instead of NEURON's 14.7
+>   (`tests/test_iclamp_confined.py`).
+> - *j7's axon was fused to a dendrite* (see `ms_j7_diag`). The mesher now
+>   warns about such contacts; Hay cell1 has none.
 
 ## passive_cylinder
 
@@ -126,42 +118,33 @@ initial segment and [Ca]_i, NEURON vs FEM:
 
 ![ms_j7_diag variable-by-variable](../comparisons/ms_j7_diag/diag_compare.png)
 
-**Both plots above, and the summary figure's j7 panel, predate the
-membrane-tagging fix.** The mesher used to give each membrane face to the
-section with the nearest centerline, so the soma kept only 413 of its
-1543 µm² and 128 µm² of it got the axon's Na density. That inflated the
-soma AP. `axon_shift_compare.py` shows what fixing it does:
+**What it took to match.** The axon has no traced points, and NEURON's
+`define_shape()` starts it at the soma's center and runs it along +y. That
+buries the whole hillock in the soma, and 43 µm out the axon touches a
+dendrite; the mesher fused the two, so the initial segment also had to
+charge a dendrite tree. `ms_j7` slides the axon 11.3 µm out to the soma's
+surface and turns it 70° about the soma's axis, for both backends
+(`FEM_AXON_SHIFT_UM`, `FEM_AXON_ANGLE_DEG`); NEURON's voltages don't
+change. `axon_shift_compare.py`:
 
-![j7 tagging and axon placement](../comparisons/ms_j7_diag/axon_shift_compare.png)
+![j7 with the axon fused and clear](../comparisons/ms_j7_diag/axon_shift_compare.png)
 
-| Run | iseg peak | soma peak | soma min after AP |
+| Run | iseg peak | iseg min after AP | soma peak |
 |---|---|---|---|
-| NEURON | +57.2 mV @ 2.40 ms | +38.4 mV @ 2.55 ms | −53.2 mV |
-| NEURON, soma membrane ×1.98 | +57.0 mV @ 2.53 ms | +36.3 mV @ 2.68 ms | −57.9 mV |
-| FEM, old tagging | +56.2 mV @ 2.73 ms | +52.3 mV @ 2.83 ms | −62.5 mV |
-| FEM, fixed tagging | +54.4 mV @ 3.08 ms | +2.4 mV @ 3.48 ms | −27.1 mV |
-| FEM, fixed tagging, axon moved | +59.2 mV @ 2.83 ms | +30.9 mV @ 2.98 ms | −54.7 mV |
-| FEM, same, soma area matched | +59.6 mV @ 2.70 ms | +33.1 mV @ 2.85 ms | −50.2 mV |
+| NEURON | +57.2 mV @ 2.400 ms | −75.0 mV | +38.4 mV @ 2.550 ms |
+| FEM, axon fused to a dendrite | +59.3 mV @ 2.700 ms | −67.2 mV | +35.6 mV @ 2.825 ms |
+| FEM, axon clear | +57.2 mV @ 2.425 ms | −74.8 mV | +34.5 mV @ 2.575 ms |
 
-The axon has no traced points, and NEURON's `define_shape()` starts it at
-the soma's center, burying the whole hillock (no membrane, no Na
-channels). `ms_j7` now slides it 11.3 µm out to the soma surface on both
-backends (`FEM_AXON_SHIFT_UM=0` turns this off).
+The last run also switched to the HOC's `ena`/`ek`
+(`bio.reversal_source = "nmodl_assigned"`), which on a soma + axon cut-down
+lowers the peak by 3 mV and the AHP by 2 mV; the fused axon accounts for
+the delay. All runs use `axial_conductivity_scale` = 100/Ra and
+`match_membrane_area = "all"` (see hay2011).
 
-The mesh also counts the soma cylinder's end caps, 1.98× NEURON's soma
-membrane. `bio.match_membrane_area="soma"` (on for `ms_j7`) scales the
-soma's capacitance and channels back to NEURON's area; it removes 0.13 ms
-of delay and 2 mV of soma shortfall, as the NEURON ×1.98 run predicted.
-
-These runs used `axial_conductivity_scale` = 0.53 and equal-area
-straightening; see hay2011 below for why that changed (rerun in progress).
-
-Open items: the spike is still 0.30 ms late, the soma peak 5 mV low, and
-the initial segment repolarises more slowly (−174 vs −254 mV/ms), all
-unexplained; straightening doesn't account for them. `define_shape()` also slides every traced dendrite tree so
-its trunk starts at the center of one soma end (the traced starts are
-6.5–17 µm apart), which runs four of the six trunks 13–15 µm through the
-soma.
+Open item: the soma peak is 3.9 mV low. Two dendrites are still fused
+beside the soma, and four sections that lie mostly inside others hit the
+3× cap on membrane scaling. V_e peak-to-peak is 0.9–1.4× the line-source
+estimate within 160 µm.
 
 **LHS reuse.** Reassembling (and refactoring) the matrix every step is
 most of the cost. A fixed stride diverges at AP onset; reassembling
@@ -174,7 +157,8 @@ per-step reassembly to 0.18 mV with 114 of 200 assemblies
 ## ms_j7
 
 The paper's fig1b protocol on the same cell: 0.07 nA at the soma from
-t = 5 ms, same geometry and soma-area settings as above.
+t = 5 ms. **These numbers predate the fixes above (axon still fused);
+rerun in progress.**
 
 ![j7 fig1b protocol](../comparisons/ms_j7/fig1b_compare.png)
 
