@@ -45,6 +45,8 @@ FEM_CONFIG = {
     # NEURON's membrane area.
     "bio": {
         "axial_conductivity_scale": 0.667,
+        # The HOC's ena=60, ek=-90, as NEURON uses them.
+        "reversal_source": "nmodl_assigned",
         "match_membrane_area": os.environ.get("FEM_MATCH_AREA", "all"),
     },
     "mesh": {
@@ -97,19 +99,27 @@ def run_protocol(h, *, amp_nA: float | None, delay_ms: float | None, tstop_ms: f
     # section at the origin. It starts the hillock at the soma center, so
     # a 3D mesh buries all 10 µm of it.
     # So slide the whole axon out along its axis (+y) to the soma surface,
-    # for both backends. FEM_AXON_SHIFT_UM=0 turns this off.
+    # then turn it about the soma's axis (z): straight along +y it touches a
+    # dendrite 43 µm out, and the mesher fuses the two. Same for both
+    # backends. FEM_AXON_SHIFT_UM=0 / FEM_AXON_ANGLE_DEG=0 turn these off.
     shift = float(os.environ.get("FEM_AXON_SHIFT_UM", "11.3"))
+    angle = float(os.environ.get("FEM_AXON_ANGLE_DEG", "70"))
     lines.append("define_shape()")
-    if shift:
+    if shift or angle:
+        c, s_ = np.cos(np.radians(angle)), np.sin(np.radians(angle))
         lines += [
             "fem_neuron_keep_shape = 1",
-            "proc shift_axon() { local i",
-            "  for i = 0, n3d()-1 pt3dchange(i, x3d(i), y3d(i)+$1, z3d(i), diam3d(i))",
+            "proc move_axon() { local i, x, y",
+            "  for i = 0, n3d()-1 {",
+            f"    x = x3d(i)  y = y3d(i) + {shift}",
+            f"    pt3dchange(i, x*({c:.9f}) - y*({s_:.9f}), "
+            f"x*({s_:.9f}) + y*({c:.9f}), z3d(i), diam3d(i))",
+            "  }",
             "}",
-            *(f'forsec "{n}" shift_axon({shift})' for n in ("hill", "iseg", "myelin", "node")),
+            *(f'forsec "{n}" move_axon()' for n in ("hill", "iseg", "myelin", "node")),
         ]
-    # Per-shift name: runs with different geometry may overlap in time.
-    wrapper = CELLS_DIR / f"_msj7_comparison_wrapper_{shift:g}.hoc"
+    # Per-geometry name: runs with different geometry may overlap in time.
+    wrapper = CELLS_DIR / f"_msj7_comparison_wrapper_{shift:g}_{angle:g}.hoc"
     wrapper.write_text("\n".join(lines) + "\n")
     try:
         # Basename, not absolute path: demofig1.hoc's xopen("cells/j7.hoc")

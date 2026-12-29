@@ -46,8 +46,18 @@ All scenarios at a glance (`python comparisons/summary.py`):
 > soma). It also switched on one time step early. On a passive soma +
 > initial segment + myelin, the voltage drop along the myelin was 4.4 mV
 > instead of NEURON's 14.7; it is now 14.7
-> (`tests/test_iclamp_confined.py`). Reruns are in progress, and the
-> explanations below for the remaining mismatches may change.
+> (`tests/test_iclamp_confined.py`). The leak turned out not to be what
+> delays j7's spike.
+>
+> **j7's axon was fused to a dendrite in every run on this page.** Along
+> +y the axon passes a dendrite 43 µm out, and the mesher joined them,
+> loading the initial segment with a dendrite tree. The untraced axon is
+> now turned 70° about the soma's axis on both backends, and the mesher
+> warns about such contacts (Hay cell1 has none; j7 has one more, between
+> two dendrites beside the soma). A soma + axon with j7's channels and no
+> dendrites matches NEURON: initial-segment peak +58.4 / +58.3 mV, minimum
+> −89.7 / −89.8 mV. Reruns are in progress; the explanations below for the
+> remaining mismatches will change.
 
 ## passive_cylinder
 

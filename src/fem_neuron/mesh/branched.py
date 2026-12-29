@@ -347,6 +347,27 @@ def _n_sides() -> int:
     return int(_fc.mesh.cross_section_n)
 
 
+def _count_ics_loops(tets: np.ndarray) -> int:
+    """Closed loops in a tetrahedral volume (genus of its surface).
+
+    A branching cell has none; a loop means two processes that only pass
+    near each other were fused, which short-circuits them.
+    """
+    faces = np.sort(np.concatenate(
+        [np.delete(tets, k, axis=1) for k in range(4)]), axis=1)
+    faces, counts = np.unique(faces, axis=0, return_counts=True)
+    surf = faces[counts == 1]
+    edges = np.unique(np.concatenate([surf[:, [0, 1]], surf[:, [1, 2]], surf[:, [0, 2]]]), axis=0)
+    verts, idx = np.unique(edges, return_inverse=True)
+    idx = idx.reshape(-1, 2)
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    n = len(verts)
+    n_surfaces, _ = connected_components(
+        coo_matrix((np.ones(len(idx)), (idx[:, 0], idx[:, 1])), shape=(n, n)), directed=False)
+    return int(round(n_surfaces - (n - len(edges) + len(surf)) / 2))
+
+
 def _postprocess_msh(
     spec: BranchedMeshSpec, msh_path: Path, cache_msh: Path | None,
 ) -> None:
@@ -371,6 +392,13 @@ def _postprocess_msh(
             if n_retagged:
                 print(f"[branched mesh] {n_retagged} membrane surfaces moved "
                       f"to the section they lie on", flush=True)
+        tets = [gmsh.model.mesh.getElementsByType(4, int(vol))[1]
+                for vol in gmsh.model.getEntitiesForPhysicalGroup(3, TAG_ICS)]
+        n_loops = _count_ics_loops(np.concatenate(tets).reshape(-1, 4).astype(np.int64))
+        if n_loops:
+            print(f"[branched mesh] WARNING: {n_loops} false contact(s): sections "
+                  f"that only pass close to each other were fused, which "
+                  f"short-circuits them. Move one apart.", flush=True)
         if n_after < n_before or n_retagged:
             gmsh.option.setNumber("Mesh.MshFileVersion", 2.2)
             gmsh.write(str(msh_path))
