@@ -168,16 +168,20 @@ and one section at the 3× cap on membrane scaling instead of four.
 V_e is peak-to-peak against NEURON's line-source estimate for the same
 layout. Beyond 160 µm the FEM is low in both (0.3–0.6×).
 
-Open item: the soma peak is still 3.7 mV low, so neither the fused
-dendrites nor the capped sections explain it. The subthreshold charging
-curve matches NEURON to 0.1 mV, and NEURON's own peak moves by at most
-0.4 mV with finer segments or time steps. In NEURON, giving the dendrites
-the FEM's straightened shapes lowers the soma peak by 0.9 mV, and adding
-the resistance where each process opens into the soma (ρ/4a, absent from
-cable theory) by 0.6 mV; both together leave about 2.5 mV. At the peak
-~25 nA crosses the soma from the hillock to the dendrites, but
-its two ends stay within 0.22 mV in the FEM, so sampling one point isn't
-the cause.
+**The soma peak, 3.7 mV low, is mostly accounted for:**
+
+| Cause | Share | Evidence |
+|---|---|---|
+| FEM time step (25 µs) | ~1.8 mV | the gap is 2.8 mV at 12.5 µs; extrapolated to 0 assuming first order |
+| straightened dendrites | ~0.9 mV | NEURON given the same shapes |
+| 12-sided cross-sections, and resistance where processes open into the soma (ρ/4a, absent from cable theory) | ~0.3 mV | added to NEURON |
+| unexplained | ~0.7 mV | |
+
+NEURON's own peak moves by at most 0.4 mV with finer segments or time
+steps. The fused dendrites and capped sections weren't the cause (above),
+the subthreshold charging curve matches NEURON to 0.1 mV, and the soma's two
+ends stay within 0.22 mV of each other in the FEM although ~25 nA crosses it
+at the peak.
 
 `site_map.py` compares the spike's peak at the midpoint of every section:
 
