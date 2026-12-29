@@ -33,6 +33,7 @@ SCENARIOS = [
     ("ms_j7_diag", "M&S 1996 j7 (87 sections), 1 nA", "iseg(0.5)"),
     ("ms_j7", "M&S 1996 j7, paper fig1b (0.07 nA)", "iseg(0.5)"),
     ("hay2011", "Hay 2011 L5 pyramidal (196 sections)", "soma(0.5)"),
+    ("bbp_l5_ttpc1", "BBP L5 TTPC1 pyramidal (239 sections)", "soma(0.5)"),
 ]
 
 NEURON_COLOR = "#2a78d6"   # categorical slot 1 (validated pair, light surface)

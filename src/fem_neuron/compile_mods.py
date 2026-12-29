@@ -107,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         nrn_status = _run_nrnivmodl(mod_dir)
         if nrn_status is not None:
             print(f"NEURON-side library: {nrn_status}")
+        elif shutil.which("nrnivmodl"):
+            return 1   # ran and failed; the error is already printed
     return 0 if n_err == 0 else 1
 
 
