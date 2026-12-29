@@ -300,6 +300,27 @@ def _locate_membrane_dofs_at_3d_points(
     return chosen_dofs, snapped_um, owns_mask
 
 
+def _within_section(sec, near):
+    """Predicate (3, N) meters → bool: inside ``sec``'s frusta and ``near``."""
+    pts = np.asarray(sec.points_um, dtype=np.float64) * 1e-6
+    radii = 0.5 * np.asarray(sec.diameters_um, dtype=np.float64) * 1e-6
+
+    def predicate(coords):
+        x = np.asarray(coords)[:3].T
+        inside = np.zeros(len(x), dtype=bool)
+        for p, q, r0, r1 in zip(pts[:-1], pts[1:], radii[:-1], radii[1:]):
+            axis = q - p
+            L2 = float(axis @ axis)
+            if L2 == 0:
+                continue
+            t = (x - p) @ axis / L2
+            r = np.linalg.norm(x - p - t[:, None] * axis, axis=1)
+            inside |= (t >= 0) & (t <= 1) & (r <= r0 + t * (r1 - r0))
+        return inside & near(coords)
+
+    return predicate
+
+
 def run_fem_cell(scenario: CellScenario, work_dir: Path,
                      slice_spec: dict | None = None) -> CellSimResult:
     """Run a branched-cell KNP-EMI FEM simulation. Returns V_m at the
@@ -562,6 +583,14 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
                         + (coords[2] - _xyz[2]) ** 2
                     )
                     return d2 <= _r2
+
+                # Keep the current inside the clamped section: around j7's
+                # soma the sphere reaches 9% of its volume into the
+                # hillock, initial segment and dendrite trunks.
+                k_sec = int(spec.get("section_idx", -1))
+                if k_sec >= 0:
+                    predicate = _within_section(
+                        scenario.sections[k_sec], predicate)
 
                 diag = apply_intracellular_current_injection(
                     problem, region_predicate=predicate,

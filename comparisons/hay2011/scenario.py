@@ -61,6 +61,7 @@ META = {
             "h_outer_um": 200.0,
             "grade_distance_um": 300.0,
             "h_membrane_um": 1.5,
+            "optimize_threshold": 0.05,
         },
     },
 }

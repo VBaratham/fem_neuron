@@ -346,8 +346,13 @@ class _RecordingSolverKNPEMI:
             from fem_neuron.mechanisms.current_injection import (
                 apply_bulk_source_schedules,
             )
-            apply_iclamp_schedules(self.recorder.problem, float(t.value))
-            apply_bulk_source_schedules(self.recorder.problem, float(t.value))
+            # `t` is already the end of this step. NEURON's IClamp tests the
+            # step's midpoint, so a clamp starting at t=del first acts on
+            # the step from del to del+dt.
+            problem = self.recorder.problem
+            t_mid = float(t.value) - 0.5 * float(problem.dt.value)
+            apply_iclamp_schedules(problem, t_mid)
+            apply_bulk_source_schedules(problem, t_mid)
 
             if i == 1:
                 if s.direct_solver:

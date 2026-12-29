@@ -403,6 +403,8 @@ def _mesh_cache_key(spec: BranchedMeshSpec) -> str:
         h.update(b"joint-overlap-v2")
     elif _fc.mesh.joint_overlap == "all":
         h.update(b"joint-overlap-all")
+    if _fc.mesh.optimize_threshold != 0.3:
+        h.update(f"opt-threshold-{_fc.mesh.optimize_threshold}".encode())
     for sec in spec.sections:
         h.update(sec.points_um.tobytes())
         h.update(sec.diameters_um.tobytes())
@@ -549,6 +551,8 @@ def _build_branched_mesh_rank0(spec, box_min, box_max, grade_d, msh_path):
     # The HXT 3D mesher is faster + more robust on complex geometry
     # than the default Delaunay. Pairs well with our graded sizing.
     gmsh.option.setNumber("Mesh.Algorithm3D", 10)
+    from fem_neuron.config import config as _fc
+    gmsh.option.setNumber("Mesh.OptimizeThreshold", _fc.mesh.optimize_threshold)
     try:
         gmsh.model.add("branched_cell")
         _phase(f"start: {len(spec.sections)} sections")

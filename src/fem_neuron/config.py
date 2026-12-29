@@ -83,6 +83,7 @@ class MeshConfig(_OptionGroup):
     short_section_threshold_um: float = 1.5
     short_section_handling: str = "merge_into_parent"
     disconnected_ics_max_bridge_um: float = 0.0
+    optimize_threshold: float = 0.3
     simplify_pt3d_polyline: bool = False
     joint_overlap: str = "repair"
     h_membrane_um: float = 1.5
@@ -163,6 +164,12 @@ class MeshConfig(_OptionGroup):
             "this distance, insert a thin bridge cone. 0.0 disables "
             "bridging (today's default; multi-component ICS is "
             "accepted but axial conduction undercounts across gaps)."
+        ),
+        "optimize_threshold": (
+            "gmsh Mesh.OptimizeThreshold: tetrahedra below this quality "
+            "(0-1) get optimized. Lower it when the 3D optimizer spends "
+            "hours on a cell for negligible gains (Hay cell1); near-flat "
+            "elements are repaired separately afterwards."
         ),
         "simplify_pt3d_polyline": (
             "When True, each section's pt3d polyline is reduced to "

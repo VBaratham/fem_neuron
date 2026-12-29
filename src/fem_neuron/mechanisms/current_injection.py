@@ -118,10 +118,7 @@ def apply_intracellular_current_injection(
             f"Injection-region volume = {volume_m3} (global); expected > 0"
         )
 
-    # 3. Function spaces: phi_i (last in V_list_ie[0]) and the carrier ion's
-    # intracellular concentration space.
-    Vi_phi = problem.V_list_ie[0][problem.N_ions]
-
+    # 3. The carrier ion's intracellular concentration space.
     names = [ion["name"] for ion in problem.ion_list]
     try:
         carrier_idx = names.index(carrier_ion)
@@ -178,8 +175,11 @@ def apply_intracellular_current_injection(
     f_i_carrier_value = 0.0  # disabled — see note above
 
     # 5. Build both Functions and set their values at the matching DOFs.
-    f_phi_i = dolfinx.fem.Function(Vi_phi)
-    inj_phi_dofs = dolfinx.fem.locate_dofs_topological(Vi_phi, tdim, inj_cells)
+    # The charge source is piecewise constant (DG0): a nodal P1 field spills
+    # into every cell touching the region and injects more than I_inj.
+    V0 = dolfinx.fem.functionspace(problem.mesh, ("DG", 0))
+    f_phi_i = dolfinx.fem.Function(V0)
+    inj_phi_dofs = dolfinx.fem.locate_dofs_topological(V0, tdim, inj_cells)
     # Initial value: 0 if delay > 0 (off until delay), else peak.
     initial_phi_i = f_phi_i_value if delay_ms <= 0.0 else 0.0
     f_phi_i.x.array[inj_phi_dofs] = initial_phi_i
@@ -190,7 +190,9 @@ def apply_intracellular_current_injection(
 
     # 6. Wire both into the cgx problem (must happen BEFORE
     # setup_variational_form so the form picks up our new Coefficients).
-    problem.f_phi_i = f_phi_i
+    # Several IClamps add up.
+    first = not getattr(problem, "_bulk_source_schedules", [])
+    problem.f_phi_i = f_phi_i if first else problem.f_phi_i + f_phi_i
     problem.ion_list[carrier_idx]["f_i"] = f_i_carrier
     setattr(problem, f"{carrier_ion}_i_f", f_i_carrier)
 

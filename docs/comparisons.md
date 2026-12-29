@@ -39,13 +39,15 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.5 / +54.8 mV, soma +28 / +34 mV; FEM fires 3.0 ms early (36.25 vs 39.23 ms) |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | first full run: one AP each, soma peak +38 / +40 mV, 0.48 ms late (straightened sections lose axial resistance; fixed, rerun in progress) |
 
-> **IClamp note:** the FEM IClamp delivers current as a localised
-> `f_phi_i` volumetric source in a small ICS region around the IClamp's
-> 3D position. NEURON's IClamp by contrast attaches to a *segment* of
-> length `L/nseg` and the cable equation distributes the same current
-> across that segment. So expect a V_m offset of a few mV at the
-> injection site on thin cables — the FEM point-like injection is more
-> concentrated than NEURON's segment-discretised cable.
+> **IClamp bug, fixed 2026-12-28. Every FEM trace and figure on this page
+> predates the fix.** The clamp current filled a sphere around the clamp
+> whose radius was the section's *diameter*, so it also entered attached
+> sections (about 9% of the injected volume on j7 and Hay lay outside the
+> soma). It also switched on one time step early. On a passive soma +
+> initial segment + myelin, the voltage drop along the myelin was 4.4 mV
+> instead of NEURON's 14.7; it is now 14.7
+> (`tests/test_iclamp_confined.py`). Reruns are in progress, and the
+> explanations below for the remaining mismatches may change.
 
 ## passive_cylinder
 
