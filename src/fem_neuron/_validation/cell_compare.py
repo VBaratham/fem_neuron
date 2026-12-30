@@ -56,6 +56,10 @@ class CellScenario:
     # area (config.bio.match_membrane_area).
     membrane_areas_um2: tuple = ()
 
+    # Per path in `sections`: None or (edges, factor), the intracellular
+    # conductivity along it (config.bio.match_axial_profile).
+    axial_profiles: tuple = ()
+
     # V_e probes in the bulk ECS (3D positions in µm). Interpolated
     # linearly in the ECS cell containing each probe.
     probe_positions_um: tuple[tuple[float, float, float], ...] = ()
@@ -462,6 +466,24 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
             _ion["Di"] = dolfinx.fem.Constant(
                 problem.mesh, dolfinx.default_scalar_type(_D0 * _D_scale))
         print(f"[axial conductivity] scaled intracellular D by {_D_scale:.3f}")
+    if any(p is not None for p in scenario.axial_profiles):
+        from fem_neuron.mesh.axial_profile import cell_factors
+        _tdim = problem.mesh.topology.dim
+        _ics = problem.subdomains.indices[problem.subdomains.values == 1].astype(np.int32)
+        _mid = dolfinx.mesh.compute_midpoints(problem.mesh, _tdim, _ics) * 1e6
+        _f = cell_factors(_mid, scenario.sections, scenario.axial_profiles)
+        _dg0 = dolfinx.fem.functionspace(problem.mesh, ("DG", 0))
+        _dofs = _dg0.dofmap.list[_ics, 0]
+        for _ion in problem.ion_list:
+            _D = dolfinx.fem.Function(_dg0)
+            _D.x.array[:] = float(_ion["Di"].value)
+            _D.x.array[_dofs] *= _f
+            _D.x.scatter_forward()
+            # cgx binds Di and De to the same Constant; De stays as it is.
+            _ion["Di"] = _D
+        if problem.mesh.comm.rank == 0 and len(_f):
+            print(f"[axial conductivity] varies along sections: factors "
+                  f"{_f.min():.2f}–{_f.max():.2f}, median {np.median(_f):.2f}", flush=True)
     # Per-step LHS reuse — when scenario fields are at the legacy
     # defaults (False / 1), fall back to config.solver.* so users
     # can opt in via the global lever.

@@ -1048,11 +1048,16 @@ class _HFacade:
         # Decide between legacy single-mech dispatch (one IonicModel for
         # the whole membrane) and per-section dispatch (each section gets
         # its own IonicModel, scoped to its gamma_tag). We use legacy
-        # whenever every section has the exact same mechanism set —
+        # whenever every section has the same mechanisms and values —
         # that's still the cheaper code path because it doesn't require
         # the mesher to emit per-section physical groups.
-        all_mech_sets = [s._mechanisms for s in self._sections]
-        all_uniform = all(s == ref._mechanisms for s in all_mech_sets)
+        # Same mechanisms with different parameters or cm need it too: the
+        # whole-membrane path applies the first section's to all of them.
+        def _params(sec):
+            return (sec._mechanisms, sec.cm,
+                    (sec._pas_g, sec._pas_e) if "pas" in sec._mechanisms else None,
+                    sec._hh if "hh" in sec._mechanisms else None)
+        all_uniform = all(_params(s) == _params(ref) for s in self._sections)
         # Drop sections too short to mesh and merge their geometric
         # extent into the kept ancestor's pt3d polyline. M&S 1996
         # has e.g. `leakyseal` with L=0.1 µm, which is well below
@@ -1237,6 +1242,18 @@ class _HFacade:
                 print(f"[fem_neuron.config.mesh] bent {names[i]} {dist:.1f} µm "
                       f"away from {names[j]}")
 
+        axial_profiles: tuple = ()
+        if _fem_config.bio.match_axial_profile and simplify_pt3d:
+            from fem_neuron.mesh.axial_profile import conductivity_profile
+            axial_profiles = tuple(
+                None if s._parent_section is None or len(extended_pt3d[id(s)]) < 3
+                else conductivity_profile(
+                    [q[:3] for q in extended_pt3d[id(s)]],
+                    [q[3] if q[3] > 0 else float(s.diam) for q in extended_pt3d[id(s)]],
+                    path.points_um, path.diameters_um)
+                for s, path in zip(kept_sections, section_paths)
+            ) + (None,) * len(bridged_children)
+
         # IClamp positions: build per-IClamp specs (multi-IClamp support).
         # Each clamp carries (section, x, amp, delay, dur); we map each to
         # an iclamps entry consumed by cell_compare's IClamp loop.
@@ -1358,6 +1375,7 @@ class _HFacade:
                 if match_area == "all"
                 or (match_area == "soma" and sec._parent_section is None)
             ),
+            axial_profiles=axial_profiles,
             probe_positions_um=tuple(self._v_e_probes_um),
             ena_mV=ena_mV,
             ek_mV=ek_mV,

@@ -397,6 +397,7 @@ class BioConfig(_OptionGroup):
     axial_conductivity_scale: float = 1.0
     reversal_source: str = "mechanism"
     match_membrane_area: str = "off"
+    match_axial_profile: bool = False
 
     _CHOICES: ClassVar = {
         "reversal_source": ("mechanism", "nernst", "nmodl_assigned"),
@@ -424,6 +425,12 @@ class BioConfig(_OptionGroup):
             "(mesh.simplify_pt3d_polyline) then keep their axial "
             "resistance instead of their area. Needs per-section mechanisms. "
             "'off' (default): use the meshed area."
+        ),
+        "match_axial_profile": (
+            "Straightened sections (mesh.simplify_pt3d_polyline) keep their "
+            "traced resistance as a function of position, not just its "
+            "total: the intracellular conductivity varies along each one, "
+            "so pinches and swellings count without being meshed."
         ),
         "axial_conductivity_scale": (
             "Multiplier on the intracellular ion diffusion coefficients "

@@ -48,6 +48,7 @@ FEM_CONFIG = {
         # The HOC's ena=60, ek=-90, as NEURON uses them.
         "reversal_source": "nmodl_assigned",
         "match_membrane_area": os.environ.get("FEM_MATCH_AREA", "all"),
+        "match_axial_profile": True,
     },
     "mesh": {
         # cylinder_cone hits "Impossible to mesh periodic surface" on j7;
