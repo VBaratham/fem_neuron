@@ -46,6 +46,14 @@ def _run(h, match=None):
     return np.array([np.asarray(v.to_python())[-1] for v in vs]) + 65.0
 
 
+def test_current_does_not_leak_past_a_short_pinch(monkeypatch):
+    neuron = pytest.importorskip("neuron")
+    neuron.h.load_file("stdrun.hoc")
+    monkeypatch.setitem(globals(), "PINCHED", [
+        (10.0, 1.0), (30.0, 1.0), (30.5, 0.07), (34.5, 0.07), (35.0, 1.0), (80.0, 1.0)])
+    np.testing.assert_allclose(_fem(True), _run(neuron.h), rtol=0.08)
+
+
 def _fem(match: bool):
     from fem_neuron._h import _HFacade
     from fem_neuron.config import config

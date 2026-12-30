@@ -23,9 +23,15 @@ def _cumulative_resistance(points: np.ndarray, diams: np.ndarray, u: np.ndarray)
     return np.interp(x, knots, r)
 
 
-def conductivity_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: float = 1.5):
+def conductivity_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: float = 6.0):
     """(edges, factor): conductivity factor in each bin of the meshed path,
-    by arc-length fraction, that gives it the traced path's resistance."""
+    by arc-length fraction, that gives it the traced path's resistance.
+
+    Bins need to span several mesh elements: current leaks past a short,
+    very resistive stretch through elements that straddle its edge. Past a
+    4 µm pinch to 0.07 µm, with 1 µm elements, V_m was 13-15% too high with
+    1.5 µm bins and within 2% with 6 µm ones.
+    """
     traced_pts, meshed_pts = np.asarray(traced_pts, float), np.asarray(meshed_pts, float)
     length = np.linalg.norm(np.diff(meshed_pts, axis=0), axis=1).sum()
     edges = np.linspace(0.0, 1.0, max(1, int(round(length / bin_um))) + 1)

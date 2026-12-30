@@ -34,7 +34,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV; within 1.1 mV throughout |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −75.0 / −75.0 mV; soma peak +35.3 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.2 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV |
 | `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.7 / +38.4 mV, 0.08 ms late; axon +29.9 mV, NEURON +35.7 (+30.6 with finer segments); apical (291 µm) −56.2 / −56.6 mV |
 
 > **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
@@ -268,7 +268,9 @@ through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 |---|---|---|
 | NEURON | +39.5 mV @ 5.575 ms | −25.0 mV |
 | FEM, first run | +38.0 mV @ 6.050 ms | −12.5 mV |
-| FEM, now | +37.9 mV @ 5.675 ms | −20.6 mV |
+| FEM, total resistance only | +37.8 mV @ 5.675 ms | −20.7 mV |
+| FEM, now (`match_axial_profile`) | +38.2 mV @ 5.675 ms | −20.9 mV |
+| NEURON, 9× segments | +39.3 mV @ 5.600 ms | −24.0 mV |
 
 The first run's errors came mostly from the mesh. Each section is
 straightened to a chord whose diameter was set to keep the membrane area,
@@ -276,14 +278,18 @@ and a shorter, fatter section has less axial resistance: 35% less for the
 median Hay section (18% for j7).
 
 At section midpoints the spike's peak is a median 1.7 mV higher in the FEM
-in the 84 basal sections (87% within 5 mV) and 0.8 mV higher in the 109
-apical ones (95% within 5 mV). One 2.1 µm section, `apic[27]`, has no
+in the 84 basal sections (98% within 5 mV, 87% before `match_axial_profile`)
+and 0.5 mV higher in the 109 apical ones (94% within 5 mV). The worst are
+apical sections 5–10 mV too high (`apic[37]`, `[50]`–`[52]`, `[60]`). Channel
+densities that vary along a section are averaged over it in the FEM, which
+is a likely cause there; not tested.
+One 2.1 µm section, `apic[27]`, has no
 membrane in the mesh.
 
-**V_e.** Before the spike V_e is 0.90–0.91× the line-source estimate to
-88 µm and 0.80–0.89× beyond, close to what this mesh recovers of a known
+**V_e.** Before the spike V_e is 0.89–0.91× the line-source estimate to
+88 µm and 0.80–0.88× beyond, close to what this mesh recovers of a known
 current (88–80%). Over the spike, peak-to-peak V_e is 0.83–0.90× to 88 µm and
-0.74–0.80× beyond. The FEM waveform is 0.1 ms late, like the spike:
+0.74–0.84× beyond. The FEM waveform is 0.1 ms late, like the spike:
 
 ![hay2011 V_e decomposition](../comparisons/hay2011/ve_decomposition.png)
 
