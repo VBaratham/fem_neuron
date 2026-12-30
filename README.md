@@ -44,7 +44,9 @@ geometries, and as of December 2026 a realistic pt3d-reconstructed cell
 densities) fires an action potential that tracks NEURON's. Larger
 BBP-style cells (Hay et al. 2011 L5 pyramidal) are the current frontier.
 Side-by-side plots for every scenario are in
-[`docs/comparisons.md`](docs/comparisons.md):
+[`docs/comparisons.md`](docs/comparisons.md), and what the FEM shows that
+the cable equation can't is tracked in
+[`docs/fem_vs_cable.md`](docs/fem_vs_cable.md):
 
 ![NEURON vs fem_neuron summary](docs/figs/comparison_summary.png)
 

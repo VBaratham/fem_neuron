@@ -17,6 +17,9 @@ V_e on the NEURON side is the Holt-Koch line-source approximation (LSA)
 applied to per-segment `i_membrane_`; on the fem_neuron side it's the
 solver's `phi_e` interpolated at the probe. Both are in µV.
 
+Differences that hold up as real physics are collected in
+[fem_vs_cable.md](fem_vs_cable.md).
+
 These plots get regenerated as the simulator improves; the gap between
 the two traces is the headline regression metric. The simple cases were
 all rerun on 2026-12-29.
