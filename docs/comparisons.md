@@ -38,7 +38,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −75.0 / −75.0 mV; soma peak +35.3 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.2 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV |
-| `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.7 / +38.4 mV, 0.08 ms late; axon +29.9 mV, NEURON +35.7 (+30.6 with finer segments); apical (291 µm) −56.2 / −56.6 mV |
+| `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.9 / +38.4 mV, 0.08 ms late; axon +30.1 mV, NEURON +35.7 (+30.6 with finer segments); apical (291 µm) −56.2 / −56.6 mV |
 
 > **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
 > old far-field mesh bug (`tests/test_ecs_far_field.py`), and was read at the
@@ -350,22 +350,34 @@ where they touched or nearly did.
 
 | | NEURON | NEURON, 9× segments | FEM, total resistance only | FEM |
 |---|---|---|---|---|
-| soma peak | +38.4 mV @ 5.100 ms | +38.7 mV @ 5.125 ms | +37.3 mV @ 5.275 ms | +37.7 mV @ 5.175 ms |
-| `axon[0]` peak | +35.7 mV | +30.6 mV | +29.5 mV | +29.9 mV |
-| `dend[71]` peak (worst) | −53.4 mV | −53.6 mV | −25.4 mV | −37.7 mV |
-| dendrites within 2 / 5 mV of NEURON | | | 59% / 88% | 79% / 96% |
+| soma peak | +38.4 mV @ 5.100 ms | +38.7 mV @ 5.125 ms | +37.3 mV @ 5.275 ms | +37.9 mV @ 5.175 ms |
+| `axon[0]` peak | +35.7 mV | +30.6 mV | +29.5 mV | +30.1 mV |
+| `dend[71]` peak (worst) | −53.4 mV | −53.6 mV | −25.4 mV | −38.2 mV |
+| dendrites within 2 / 5 mV of NEURON | | | 59% / 88% | 78% / 98% |
 | apical within 2 / 5 mV of NEURON | | | 85% / 99% | 98% / 99% |
 
-These j7, Hay and BBP runs sampled the resistance at element midpoints, which
-lets some current leak past short pinches (V_m 10–15% too high beyond a 4 µm
-pinch to 0.07 µm in a test). The code now averages over each element (within
-5% in the same test); the three cells are due a rerun.
+The resistance is averaged over each mesh element. An earlier version sampled
+it at element midpoints, which let some current leak past short pinches;
+averaging took `dend[105]`–`[107]` from 6 mV too high to about 2. (`hay2011`
+is being rerun with this; its numbers above predate it.)
 
-Still open: `dend[71]` and the branch it carries, and `dend[105]`–`[107]`, are
-4–16 mV too high.
+**What's left** is partly where the membrane sits. A straightened section has
+the right total membrane, but spread along the taper instead of as traced.
+NEURON with its membrane moved the same way:
 
-**V_e** peak-to-peak is 0.92–1.02× the line-source estimate to 68 µm and
-0.78–0.98× beyond, where a known current shows the mesh itself reads
+| | NEURON, 9× segments | same, membrane as meshed | FEM |
+|---|---|---|---|
+| soma peak time | 5.125 ms | 5.175 ms | 5.175 ms |
+| `apic[4]` peak | +10.1 mV | +15.7 mV | +15.5 mV |
+| `dend[70]` peak | −9.6 mV | −12.5 mV | −13.9 mV |
+| `dend[72]` peak | −33.6 mV | −30.0 mV | −26.1 mV |
+| `dend[71]` peak | −53.6 mV | −51.2 mV | −38.2 mV |
+| mean basal / apical difference from the FEM | 1.36 / 0.49 mV | 1.11 / 0.28 mV | |
+
+`dend[71]` is still mostly unexplained.
+
+**V_e** peak-to-peak is 0.91–1.02× the line-source estimate to 68 µm and
+0.78–0.97× beyond, where a known current shows the mesh itself reads
 12–23% low. Along these probes the insulating cell body barely matters
 (−48.9 µV with it, −48.5 without, at 20 µm); a ring around the soma, as
 done for j7, hasn't been checked.

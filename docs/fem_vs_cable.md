@@ -113,8 +113,10 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
 
 - Hay: some apical sections peak 5–10 mV too high in the FEM. Suspect:
   channel densities averaged over each section.
-- BBP: `dend[71]`, `[72]` and `[105]`–`[107]` peak 4–16 mV too high. Suspect:
-  current leaking past pinches in the mesh; a rerun with a fix is under way.
+- BBP: `dend[71]` peaks 15 mV too high and `dend[72]` 7 mV. Membrane placed
+  along the taper instead of as traced explains about half of `dend[72]` but
+  only 2 mV of `dend[71]`. (`dend[105]`–`[107]` were current leaking past
+  pinches in the mesh, now fixed.)
 - j7: 0.7 mV of the soma peak, and a spike 3.3 ms early after a 30 ms ramp.
 
 ## Looked real, but weren't
