@@ -67,7 +67,7 @@ Side-by-side plots for every scenario are in
 | Scenario | Status |
 |---|---|
 | Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +37.9 vs +39.5 mV, 0.10 ms late; apical dendrite −20.6 vs −25.0 mV. V_e needs a rerun with probe interpolation (see `docs/comparisons.md`) |
-| BBP L5 TTPC1 pyramidal (239 sections, Neocortical Microcircuit portal) | Runs in NEURON; channels translate and the cell meshes cleanly. First FEM run in progress |
+| BBP L5 TTPC1 pyramidal (239 sections, Neocortical Microcircuit portal) | One AP like NEURON: soma +37.3 vs +38.4 mV, 0.18 ms late; axon +29.5 vs +35.7 mV. The delay and the dendrite mismatches come from meshing sections as straight tapers: NEURON given those shapes does the same |
 | Spike timing | On the reconstructed cells spikes come up to 0.1 ms off NEURON's for strong stimuli, and 3.3 ms early on j7 after a 30 ms ramp to threshold. The 25 µs time step causes about half of j7's 3.7 mV soma peak error |
 | Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |
 | Cost | j7 takes ~35 s per 25 µs step with the MUMPS direct solver (see "How fast is it?") |

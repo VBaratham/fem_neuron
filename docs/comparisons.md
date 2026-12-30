@@ -35,6 +35,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.2 / +57.2 mV, one time step (0.025 ms) late, AHP −74.8 / −75.0 mV; soma peak +34.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
+| `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.3 / +38.4 mV, 0.18 ms late; axon +29.5 / +35.7 mV; apical (291 µm) −55.5 / −56.6 mV |
 
 > **FEM V_e for `ms_j7`, `ms_j7_diag` and `hay2011` is due a rerun.** Until
 > 2026-12-29 it was read at the mesh point nearest each probe, tens of µm
@@ -302,3 +303,43 @@ The conductivity itself is right: a passive cable's length constant gives
 1.04 S/m at `axial_conductivity_scale` = 1.0 (1.05 from the ion constants)
 and 0.55 at 0.53, so the scale is now 100/Ra (0.667 for j7, 1.0 for Hay).
 The earlier 0.53 for j7 partly compensated for the lost resistance.
+
+## bbp_l5_ttpc1
+
+The Blue Brain Project's `L5_TTPC1_cADpyr232_1` (Neocortical Microcircuit
+portal, CC BY-NC-SA 4.0), built by its own template without synapses: 239
+sections, 12 mechanisms through codegen, 34 °C, 1.9 nA × 5 ms at the soma.
+Fetch with `python comparisons/bbp_l5_ttpc1/setup.py`.
+
+![bbp_l5_ttpc1 overlay](../comparisons/bbp_l5_ttpc1/overlay.png)
+
+**Geometry.** `define_shape()` runs the axon stubs up the apical trunk,
+where the mesher fuses the two. The scenario attaches them to the soma's
+base along the traced axon instead (NEURON's spike peaks move by at most
+0.03 mV). `mesh.min_clearance_um` bends five other sections by 0.8–3.4 µm
+where they touched or nearly did.
+
+**Most of the V_m mismatch comes from straightening sections, not from the
+FEM.** Each section is meshed as a straight taper with NEURON's total
+resistance, but not where along the section that resistance sits. This
+reconstruction has points only 0.07 µm wide on dendrites of 0.5–1.5 µm, so
+it matters. Given the meshed shapes (and the original membrane areas),
+NEURON does what the FEM does:
+
+| Peak V_m | NEURON | NEURON, meshed shapes | FEM |
+|---|---|---|---|
+| soma | +38.4 mV @ 5.100 ms | +37.7 mV @ 5.275 ms | +37.3 mV @ 5.275 ms |
+| `dend[71]` (worst) | −53.4 mV | −26.0 mV | −25.4 mV |
+| `axon[0]` | +35.7 mV | +35.3 mV | +29.5 mV |
+| dendrites, mean difference from the FEM | 3.0 mV | 0.9 mV | |
+| apical, mean difference from the FEM | 1.0 mV | 0.25 mV | |
+
+The axon's 6 mV lower peak is the one difference shapes don't explain.
+
+**V_e** peak-to-peak is 0.98–1.08× the line-source estimate to 68 µm and
+0.79–0.93× beyond, where a known current shows the mesh itself reads
+12–23% low. Along these probes the insulating cell body barely matters
+(−48.9 µV with it, −48.5 without, at 20 µm); a ring around the soma, as
+done for j7, hasn't been checked.
+
+![bbp_l5_ttpc1 V_e decomposition](../comparisons/bbp_l5_ttpc1/ve_decomposition.png)
