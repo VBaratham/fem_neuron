@@ -470,8 +470,8 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         from fem_neuron.mesh.axial_profile import cell_factors
         _tdim = problem.mesh.topology.dim
         _ics = problem.subdomains.indices[problem.subdomains.values == 1].astype(np.int32)
-        _mid = dolfinx.mesh.compute_midpoints(problem.mesh, _tdim, _ics) * 1e6
-        _f = cell_factors(_mid, scenario.sections, scenario.axial_profiles)
+        _verts = problem.mesh.geometry.x[problem.mesh.geometry.dofmap[_ics]] * 1e6
+        _f = cell_factors(_verts, scenario.sections, scenario.axial_profiles)
         _dg0 = dolfinx.fem.functionspace(problem.mesh, ("DG", 0))
         _dofs = _dg0.dofmap.list[_ics, 0]
         for _ion in problem.ion_list:

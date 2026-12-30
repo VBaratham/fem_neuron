@@ -46,12 +46,14 @@ def _run(h, match=None):
     return np.array([np.asarray(v.to_python())[-1] for v in vs]) + 65.0
 
 
-def test_current_does_not_leak_past_a_short_pinch(monkeypatch):
+@pytest.mark.parametrize("shift", [0.0, 0.4, 0.7])
+def test_current_does_not_leak_past_a_short_pinch(monkeypatch, shift):
     neuron = pytest.importorskip("neuron")
     neuron.h.load_file("stdrun.hoc")
     monkeypatch.setitem(globals(), "PINCHED", [
-        (10.0, 1.0), (30.0, 1.0), (30.5, 0.07), (34.5, 0.07), (35.0, 1.0), (80.0, 1.0)])
-    np.testing.assert_allclose(_fem(True), _run(neuron.h), rtol=0.08)
+        (10.0, 1.0), (30.0 + shift, 1.0), (30.5 + shift, 0.07),
+        (34.5 + shift, 0.07), (35.0 + shift, 1.0), (80.0, 1.0)])
+    np.testing.assert_allclose(_fem(True), _run(neuron.h), rtol=0.05)
 
 
 def _fem(match: bool):

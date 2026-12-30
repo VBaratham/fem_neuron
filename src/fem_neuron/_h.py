@@ -1250,8 +1250,7 @@ class _HFacade:
                 else conductivity_profile(
                     [q[:3] for q in extended_pt3d[id(s)]],
                     [q[3] if q[3] > 0 else float(s.diam) for q in extended_pt3d[id(s)]],
-                    path.points_um, path.diameters_um,
-                    bin_um=4.0 * _fem_config.mesh.h_membrane_um)
+                    path.points_um, path.diameters_um)
                 for s, path in zip(kept_sections, section_paths)
             ) + (None,) * len(bridged_children)
 

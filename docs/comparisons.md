@@ -345,6 +345,11 @@ where they touched or nearly did.
 | dendrites within 2 / 5 mV of NEURON | | | 59% / 88% | 79% / 96% |
 | apical within 2 / 5 mV of NEURON | | | 85% / 99% | 98% / 99% |
 
+These j7, Hay and BBP runs sampled the resistance at element midpoints, which
+lets some current leak past short pinches (V_m 10–15% too high beyond a 4 µm
+pinch to 0.07 µm in a test). The code now averages over each element (within
+5% in the same test); the three cells are due a rerun.
+
 Still open: `dend[71]` and the branch it carries, and `dend[105]`–`[107]`, are
 4–16 mV too high.
 

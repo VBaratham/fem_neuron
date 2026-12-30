@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-_LIMITS = (0.01, 100.0)
+_LIMITS = (1e-3, 1e3)
 
 
 def _cumulative_resistance(points: np.ndarray, diams: np.ndarray, u: np.ndarray):
@@ -23,31 +23,33 @@ def _cumulative_resistance(points: np.ndarray, diams: np.ndarray, u: np.ndarray)
     return np.interp(x, knots, r)
 
 
-def conductivity_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: float = 6.0):
+def conductivity_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: float = 0.1):
     """(edges, factor): conductivity factor in each bin of the meshed path,
     by arc-length fraction, that gives it the traced path's resistance.
 
-    Bins need to span several mesh elements: current leaks past a short,
-    very resistive stretch through elements that straddle its edge. Past a
-    4 µm pinch to 0.07 µm, with 1 µm elements, V_m was 13-15% too high with
-    1.5 µm bins and within 2% with 6 µm ones.
+    Bins are finer than the mesh; ``cell_factors`` averages over elements.
     """
     traced_pts, meshed_pts = np.asarray(traced_pts, float), np.asarray(meshed_pts, float)
     length = np.linalg.norm(np.diff(meshed_pts, axis=0), axis=1).sum()
     edges = np.linspace(0.0, 1.0, max(1, int(round(length / bin_um))) + 1)
     r_mesh = np.diff(_cumulative_resistance(meshed_pts, np.asarray(meshed_d, float), edges))
     r_true = np.diff(_cumulative_resistance(traced_pts, np.asarray(traced_d, float), edges))
-    return edges, np.clip(r_mesh / r_true, *_LIMITS)
+    return edges, r_mesh / r_true
 
 
-def cell_factors(midpoints_um: np.ndarray, paths, profiles, root: int = 0) -> np.ndarray:
-    """Conductivity factor at each point inside the cell.
+def cell_factors(vertices_um: np.ndarray, paths, profiles, root: int = 0) -> np.ndarray:
+    """Conductivity factor of each element inside the cell.
 
-    A point belongs to the path it is deepest inside of; the soma (``root``)
+    ``vertices_um`` is (elements, vertices, 3). An element gets the average
+    resistance over the stretch of path it spans: sampling the profile at
+    midpoints instead lets current leak past a short pinch through elements
+    straddling its edge, by an amount that depends on the mesh. An element
+    belongs to the path its midpoint is deepest inside of; the soma (``root``)
     wins where a process is buried in it. ``profiles[i]`` is None (factor 1)
     or ``conductivity_profile``'s result.
     """
-    x = np.asarray(midpoints_um, float)
+    verts = np.asarray(vertices_um, float)
+    x = verts.mean(axis=1)
     best, factor = np.full(len(x), np.inf), np.ones(len(x))
     order = [root] + [i for i in range(len(paths)) if i != root]
     in_root = np.zeros(len(x), dtype=bool)
@@ -68,8 +70,15 @@ def cell_factors(midpoints_um: np.ndarray, paths, profiles, root: int = 0) -> np
                 factor[better] = 1.0
             else:
                 edges, f = profiles[i]
-                u = (s[k] + t[better]) / s[-1]
-                factor[better] = f[np.clip(np.searchsorted(edges, u, side="right") - 1, 0, len(f) - 1)]
+                ends = (verts[better] - p[k]) @ axis
+                lo = np.clip((s[k] + ends.min(axis=1)) / s[-1], 0.0, 1.0)
+                hi = np.clip((s[k] + ends.max(axis=1)) / s[-1], 0.0, 1.0)
+                # wholly past an end of the path: use the end's own value
+                lo, hi = np.minimum(lo, 1.0 - 1e-6), np.maximum(hi, 1e-6)
+                hi = np.maximum(hi, lo + 1e-6)
+                cum = np.r_[0.0, np.cumsum(np.diff(edges) / f)]
+                factor[better] = np.clip(
+                    (hi - lo) / (np.interp(hi, edges, cum) - np.interp(lo, edges, cum)), *_LIMITS)
         if i == root:
             in_root = best <= 1.0
     return factor
