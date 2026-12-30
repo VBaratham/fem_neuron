@@ -37,17 +37,10 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +37.9 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.6 / −25.0 mV |
 | `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.3 / +38.4 mV, 0.18 ms late; axon +29.5 / +35.7 mV; apical (291 µm) −55.5 / −56.6 mV |
 
-> **FEM V_e for `ms_j7`, `ms_j7_diag` and `hay2011` is due a rerun.** Until
-> 2026-12-29 it was read at the mesh point nearest each probe, tens of µm
-> off where the mesh is coarse, instead of at the probe. On
-> `ms_iseg_cylinder` that scattered FEM / line-source ratios over 0.75–1.4;
-> interpolated, they run smoothly from 1.11 to 0.88. The FEM V_e values
-> below for those three cells carry this error; V_m, and the
-> line-source, surface and 3D-cell estimates, don't.
->
-> `ms_j7`'s FEM V_e is also too small, from an earlier far-field mesh bug
-> (`tests/test_ecs_far_field.py`): with a known current that mesh recovers
-> 77% of the exact potential near the soma and 40% at 200 µm.
+> **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
+> old far-field mesh bug (`tests/test_ecs_far_field.py`), and was read at the
+> mesh point nearest each probe instead of at the probe. The other scenarios
+> were rerun with both fixed on 2026-12-29. V_m is not affected.
 
 ## passive_cylinder
 
@@ -193,7 +186,7 @@ The median dendrite is 0.4 mV lower in the FEM. The outlier, `a3_112`,
 tapers from 3.25 to 0.25 µm.
 
 **V_e: what the line-source estimate misses.** Before the spike the FEM's
-V_e is within 4% of NEURON's line-source estimate out to 126 µm and 8% to
+V_e is within 2% of NEURON's line-source estimate out to 126 µm and 9% to
 250 µm. During the spike they differ most near the soma.
 `../ve_decomposition.py` puts NEURON's own currents into the FEM's 3D
 geometry to separate the causes:
@@ -205,7 +198,7 @@ geometry to separate the causes:
 | NEURON currents, line sources | −7.2 µV | 17.3 µV |
 | same, spread over the 3D membrane | −6.6 µV | 17.0 µV |
 | same, cell interior insulating | −2.9 µV | 13.7 µV |
-| FEM | −4.2 µV | 15.5 µV |
+| FEM | −3.9 µV | 14.2 µV |
 
 Spreading the currents over the real surface hardly matters. The cell body
 does: it blocks current, so V_e from the axon is shadowed on the soma's
@@ -280,10 +273,10 @@ in the 84 basal sections (87% within 5 mV) and 0.8 mV higher in the 109
 apical ones (95% within 5 mV). One 2.1 µm section, `apic[27]`, has no
 membrane in the mesh.
 
-**V_e.** Peak-to-peak V_e is 0.8–1.0× the line-source estimate at most
-probes (0.56× at one, 183 µm); a known current shows this mesh reads
-9–20% low, which accounts for much of that. The FEM waveform is 0.1 ms late,
-like the spike:
+**V_e.** Before the spike V_e is 0.90–0.91× the line-source estimate to
+88 µm and 0.80–0.89× beyond, close to what this mesh recovers of a known
+current (88–80%). Over the spike, peak-to-peak V_e is 0.83–0.90× to 88 µm and
+0.74–0.80× beyond. The FEM waveform is 0.1 ms late, like the spike:
 
 ![hay2011 V_e decomposition](../comparisons/hay2011/ve_decomposition.png)
 
