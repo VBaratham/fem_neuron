@@ -336,6 +336,12 @@ NEURON does what the FEM does:
 
 The axon's 6 mV lower peak is the one difference shapes don't explain.
 
+The shapes also account for the 0.18 ms delay. The likely mechanism, not
+isolated: pinches partly cut dendrites off from the soma, and a smooth taper
+of the same total resistance reconnects them, so the soma has more membrane
+to charge. It runs up to 0.7 mV behind NEURON's before the spike, and near
+threshold it climbs only 3–4 mV/ms.
+
 **V_e** peak-to-peak is 0.98–1.08× the line-source estimate to 68 µm and
 0.79–0.93× beyond, where a known current shows the mesh itself reads
 12–23% low. Along these probes the insulating cell body barely matters
