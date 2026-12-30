@@ -1,6 +1,6 @@
 """j7, 1 nA: spike peak in every section, FEM against NEURON.
 
-Reads ``trace_{neuron,fem}.sites.npz`` (V_m at each section's midpoint).
+Reads ``trace_{neuron,fem}.npz`` (V_m at each section's midpoint).
 
 Usage::
     python comparisons/ms_j7_diag/site_map.py
@@ -19,7 +19,7 @@ INK, MUTED, GRID = "#1a1a19", "#6b6a66", "#e4e3de"
 
 
 def peaks(backend: str) -> dict[str, float]:
-    z = np.load(HERE / f"trace_{backend}.sites.npz", allow_pickle=False)
+    z = np.load(HERE / f"trace_{backend}.npz", allow_pickle=False)
     return dict(zip(map(str, z["site_names"]), z["v_sites_mV"].max(axis=1)))
 
 
