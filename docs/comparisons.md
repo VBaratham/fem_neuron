@@ -78,7 +78,15 @@ The FEM's drops by 0.4 µV at 28 µm from the axis (8 µm from the membrane)
 after the AP and recovers over 20+ ms; at 100 µm it stays flat. With the
 total current fixed, a slow, local change like this points to ion
 concentrations: Na⁺ enters, K⁺ leaves, and they diffuse at different speeds,
-which sets up a small potential. Not yet tested directly.
+which sets up a small potential.
+
+A rerun confirms it. With every ion given the same diffusion coefficient
+outside the cell (ECS conductivity unchanged), the shift disappears: V_e at
+that probe stays flat at 0.57 µV after the spike, 0.96× the line-source value,
+instead of dropping to 0.14. V_m is unaffected. The cable equation with line
+sources has no ion concentrations outside the cell, so it can't show this.
+
+![V_e near the membrane with and without unequal ion diffusion](../comparisons/hh_single/diffusion_test.png)
 
 ## hh_cylinder
 
