@@ -12,7 +12,7 @@ proposed cause off (or on) and makes the difference go away (or appear).
 | # | Effect | Changes | Size | Status |
 |---|---|---|---|---|
 | 1 | [The cell body blocks extracellular current](#1-the-cell-body-blocks-extracellular-current) | V_e | up to 60% of the negative peak on j7, ≤ 13% on Hay | confirmed |
-| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.4 µV at 3 µm from the membrane after one spike, −1.1 µV after five at 50 Hz | confirmed |
+| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.3 to −3.7 µV at 3 µm from the membrane after one spike; builds up over a train | confirmed |
 | 3 | [Current comes from a surface, not a line](#3-current-comes-from-a-surface-not-a-line) | V_e | ≤ 9% at 20–40 µm on j7, mostly less | confirmed, small |
 | 4 | [Resistance where a process opens into the soma](#4-resistance-where-a-process-opens-into-the-soma) | V_m | under 0.3 mV of j7's soma peak | estimated |
 
@@ -90,9 +90,17 @@ off by the fifth spike. V_m still matches NEURON (spike peaks to 0.1 mV).
 - **Control:** giving every ion the same extracellular diffusion coefficient,
   with conductivity unchanged, removes it
   (`comparisons/hh_single/diffusion_test.py`).
-- **Likely also** in `hh_cylinder`: V_e at 3 µm from the membrane stays
-  0.3 µV below the line-source estimate after the spike and recovers over
-  ~10 ms. The control hasn't been run there.
+- **Largest where channels are dense.** `ms_iseg_cylinder` has the sodium and
+  potassium channel densities of an axon's initial segment. After one spike:
+
+  | 3 µm from the membrane | FEM | equal diffusion | line sources |
+  |---|---|---|---|
+  | `ms_iseg_cylinder` | −3.7 µV | −0.01 µV | 0 |
+  | `hh_cylinder` | −0.28 µV | 0.00 µV | 0 |
+
+  On `ms_iseg_cylinder` that is deeper than the spike's own trough (−2.7 µV)
+  and still −0.8 µV 14 ms later. By 19 µm from the membrane it is at most
+  0.02 µV.
 - **Caveat:** our extracellular space is open salt water. Real tissue has
   far less extracellular volume and slower diffusion, so the size there will
   differ, and could be larger.
@@ -161,5 +169,6 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
 
 - The spike train with a narrow extracellular space, closer to tissue.
 - A longer train: where does the diffusion shift level off?
-- The equal-diffusion control on `hh_cylinder`, then on a real cell.
+- Probes a few µm from a real cell's initial segment, with the
+  equal-diffusion control. Our real-cell probes start 20 µm from the origin.
 - A ring of probes around BBP's soma.

@@ -112,9 +112,8 @@ biphasic dipole (Na sink leading, K source trailing).
 V_e is 0.92–0.97× the line-source estimate out to 111 µm and 0.87–0.89×
 beyond. At 4 µm the FEM's V_e also stays about 0.3 µV negative after the
 AP and recovers over ~10 ms, which the line-source estimate has no
-counterpart for. Ion concentrations shifting next to the membrane, which
-the FEM tracks and the cable equation doesn't, are a likely cause (see
-`hh_single`); that hasn't been tested.
+counterpart for. It is ion diffusion, as in `hh_single`: it vanishes when all
+ions diffuse equally outside the cell.
 
 ## ms_iseg_cylinder
 
@@ -129,6 +128,11 @@ With NEURON's default reversals on both sides (`bio.reversal_source =
 "nmodl_assigned"`), the AP's peak and AHP match to 0.1 mV. The same scenario with
 cgx's Nernst reversals peaks 13 mV higher with an 11 mV deeper AHP — the
 reversal choice, not the channels, was the difference.
+
+After the spike the FEM's V_e falls to −3.7 µV at 3 µm from the membrane and is
+still −0.8 µV 14 ms later, while the line-source estimate is zero. This is ion
+diffusion again, stronger because the channels are so dense
+([fem_vs_cable.md](fem_vs_cable.md)).
 
 ## ms_j7_diag
 

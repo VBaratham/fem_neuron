@@ -1,7 +1,7 @@
 """Is the slow V_e shift after a spike an ion-diffusion potential?
 
-``--run [SCENARIO]`` repeats hh_single (or another scenario) with every ion given the same extracellular
-diffusion coefficient, chosen to keep the ECS conductivity unchanged, so
+``--run [SCENARIO]`` repeats hh_single (or another scenario) with every ion
+given the same extracellular diffusion coefficient, chosen to keep the ECS conductivity unchanged, so
 concentration gradients can't make a voltage (writes trace_*.equalD.npz).
 Without it, plots V_e near the membrane from the saved traces.
 """
@@ -16,16 +16,19 @@ def run(scenario="hh_single"):
     import dolfinx
     import CGx.KNPEMI.KNPEMIx_problem as knpemi
 
-    init = knpemi.ProblemKNPEMI.__init__
+    setup = knpemi.ProblemKNPEMI.setup_variational_form
 
+    # Patched here, not at construction: axial_conductivity_scale replaces De
+    # in between, which silently undid an earlier version of this test.
     def equal_d(self, *args, **kwargs):
-        init(self, *args, **kwargs)
         w = [float(i["z"].value) ** 2 * float(i["ke_init"].value) for i in self.ion_list]
         d = sum(a * float(i["De"].value) for a, i in zip(w, self.ion_list)) / sum(w)
         for i in self.ion_list:
             i["De"] = dolfinx.fem.Constant(self.mesh, dolfinx.default_scalar_type(d))
+        print(f"[equal diffusion] De = {d:.3e} m²/s for all ions", flush=True)
+        return setup(self, *args, **kwargs)
 
-    knpemi.ProblemKNPEMI.__init__ = equal_d
+    knpemi.ProblemKNPEMI.setup_variational_form = equal_d
     import runner
     runner.main(scenario, tag="equalD")
 

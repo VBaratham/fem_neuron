@@ -21,7 +21,12 @@ Against NEURON at 12.5 µs, all apical sections are within 5 mV.
 **A summary figure for V_e** (`docs/figs/ecp_summary.png`) showed something
 missed before: on `ms_iseg_cylinder` the FEM's V_e falls to −3.7 µV after the
 spike, 3 µm from the membrane, where line sources say zero. Diffusion again?
-Equal-diffusion runs started for it and `hh_cylinder`.
+Yes, on both: with equal diffusion −3.7 becomes −0.01 µV, and `hh_cylinder`'s
+−0.28 becomes 0.00. (`comparisons/hh_single/diffusion_test.py --run SCENARIO`)
+- *Wrong at first:* the first `ms_iseg_cylinder` control matched the normal run
+  to every digit. `axial_conductivity_scale` was resetting the diffusion
+  coefficients, so the test had changed nothing. `hh_single` and `hh_cylinder`
+  don't use that scale and were fine.
 
 **BBP and j7 with membrane where it was traced.** The test in NEURON predicted
 it: BBP's soma now peaks at 5.125 ms, the same as NEURON with 9× segments, and
