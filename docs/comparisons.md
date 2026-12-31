@@ -37,7 +37,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV; within 1.1 mV throughout |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −75.0 / −75.0 mV; soma peak +35.3 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.2 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.1 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV (−19 to −25 depending on NEURON's time step) |
 | `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.9 / +38.4 mV, 0.08 ms late; axon +30.1 mV, NEURON +35.7 (+30.6 with finer segments); apical (291 µm) −56.2 / −56.6 mV |
 
 > **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
@@ -284,8 +284,9 @@ through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 | NEURON | +39.5 mV @ 5.575 ms | −25.0 mV |
 | FEM, first run | +38.0 mV @ 6.050 ms | −12.5 mV |
 | FEM, total resistance only | +37.8 mV @ 5.675 ms | −20.7 mV |
-| FEM, now (`match_axial_profile`) | +38.2 mV @ 5.675 ms | −20.9 mV |
+| FEM, now (`match_axial_profile`) | +38.1 mV @ 5.675 ms | −20.9 mV |
 | NEURON, 9× segments | +39.3 mV @ 5.600 ms | −24.0 mV |
+| NEURON, 5× smaller time step | +39.6 mV @ 5.550 ms | −20.7 mV |
 
 The first run's errors came mostly from the mesh. Each section is
 straightened to a chord whose diameter was set to keep the membrane area,
@@ -293,11 +294,28 @@ and a shorter, fatter section has less axial resistance: 35% less for the
 median Hay section (18% for j7).
 
 At section midpoints the spike's peak is a median 1.7 mV higher in the FEM
-in the 84 basal sections (98% within 5 mV, 87% before `match_axial_profile`)
+in the 84 basal sections (99% within 5 mV, 87% before `match_axial_profile`)
 and 0.5 mV higher in the 109 apical ones (94% within 5 mV). The worst are
-apical sections 5–10 mV too high (`apic[37]`, `[50]`–`[52]`, `[60]`). Channel
-densities that vary along a section are averaged over it in the FEM, which
-is a likely cause there; not tested.
+apical sections 6–10 mV too high (`apic[37]`, `[50]`–`[52]`, `[60]`).
+
+**That apical gap says nothing about FEM against cable theory: NEURON isn't
+converged there either.** Before the spike the soma and apical dendrites
+agree within about 0.2 mV. Afterwards the
+apical dendrites sit at the edge of a calcium event, where small errors grow:
+
+| Peak | NEURON, 25 µs | 12.5 µs | 5 µs | 1 µs, 3× segments | FEM, 25 µs |
+|---|---|---|---|---|---|
+| `apic[36]` | −25.0 mV | −22.2 | −20.7 | −19.1 | −20.9 |
+| `apic[51]` | −26.7 mV | −17.4 | −12.0 | −6.7 | −17.0 |
+| `apic[60]` | −31.1 mV | −22.8 | −18.0 | −13.3 | −22.4 |
+
+The FEM falls inside NEURON's own range, but its 25 µs step isn't converged
+either. Tried in NEURON and too small to explain the gap: densities averaged
+over each section, membrane spread along the taper, and a fixed calcium
+reversal potential.
+
+Not explained: the soma stays 1.5–2 mV too positive after the spike, and
+`dend[78]` peaks 8 mV too low (NEURON's misplaced membrane accounts for 2).
 One 2.1 µm section, `apic[27]`, has no
 membrane in the mesh.
 
@@ -362,8 +380,7 @@ where they touched or nearly did.
 
 The resistance is averaged over each mesh element. An earlier version sampled
 it at element midpoints, which let some current leak past short pinches;
-averaging took `dend[105]`–`[107]` from 6 mV too high to about 2. (`hay2011`
-is being rerun with this; its numbers above predate it.)
+averaging took `dend[105]`–`[107]` from 6 mV too high to about 2.
 
 **What's left** is partly where the membrane sits. A straightened section has
 the right total membrane, but spread along the taper instead of as traced.

@@ -127,8 +127,10 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
 
 ## Open: not yet known which side is right
 
-- Hay: some apical sections peak 5–10 mV too high in the FEM. Suspect:
-  channel densities averaged over each section.
+- Hay: some apical sections peak 6–10 mV higher in the FEM, but they sit at
+  the edge of a calcium event and NEURON's own peaks move by 6–20 mV with a
+  finer time step. Neither side is converged, so it can't be judged yet. The
+  soma also stays 1.5–2 mV too positive after the spike.
 - BBP: `dend[71]` peaks 15 mV too high and `dend[72]` 7 mV. Membrane placed
   along the taper instead of as traced explains about half of `dend[72]` but
   only 2 mV of `dend[71]`. (`dend[105]`–`[107]` were current leaking past
@@ -151,7 +153,8 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
 
 **Checks before adding an entry:**
 
-1. Rerun NEURON with 9× the segments and a smaller time step.
+1. Rerun NEURON with 9× the segments and a 5× smaller time step. If its own
+   answer moves as much as the gap, the gap means nothing yet.
 2. Give NEURON the shapes the mesh actually has.
 3. For V_e, see how well the mesh recovers a known current.
 4. Run the control that removes the proposed cause.
