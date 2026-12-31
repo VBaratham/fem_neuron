@@ -12,7 +12,7 @@ proposed cause off (or on) and makes the difference go away (or appear).
 | # | Effect | Changes | Size | Status |
 |---|---|---|---|---|
 | 1 | [The cell body blocks extracellular current](#1-the-cell-body-blocks-extracellular-current) | V_e | up to 60% of the negative peak on j7, ≤ 13% on Hay | confirmed |
-| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.4 µV at 8 µm from the membrane, tens of ms | confirmed |
+| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.4 µV at 3 µm from the membrane, tens of ms | confirmed |
 | 3 | [Current comes from a surface, not a line](#3-current-comes-from-a-surface-not-a-line) | V_e | ≤ 9% at 20–40 µm on j7, mostly less | confirmed, small |
 | 4 | [Resistance where a process opens into the soma](#4-resistance-where-a-process-opens-into-the-soma) | V_m | under 0.3 mV of j7's soma peak | estimated |
 
@@ -62,13 +62,13 @@ equal extracellular diffusion coefficients:
 
 | Distance from the membrane | Largest shift | Left 22 ms after the spike |
 |---|---|---|
-| 8 µm | −0.43 µV | −0.28 µV |
-| 11 µm | −0.20 µV | −0.20 µV |
-| 15 µm | −0.12 µV | −0.12 µV, still growing |
-| 20 µm | −0.05 µV | −0.05 µV, still growing |
-| ≥ 30 µm | under 0.01 µV | |
+| 3 µm | −0.43 µV | −0.28 µV |
+| 6 µm | −0.20 µV | −0.20 µV |
+| 10 µm | −0.12 µV | −0.12 µV, still growing |
+| 15 µm | −0.05 µV | −0.05 µV, still growing |
+| ≥ 25 µm | under 0.01 µV | |
 
-For scale, V_e at 8 µm is 0.57 µV before the spike. The shift arrives later
+For scale, V_e at 3 µm is 0.57 µV before the spike. The shift arrives later
 farther out, as something carried by diffusion should. V_m doesn't change.
 
 - **Control:** giving every ion the same extracellular diffusion coefficient,

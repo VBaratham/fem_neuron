@@ -77,7 +77,7 @@ Single HH compartment, 0.4 nA step.
 V_e peak-to-peak is 0.91–1.00× the line-source estimate, but the shapes
 differ near the cell. In one compartment the total membrane current always
 equals the clamp current, so the line-source V_e is flat through the AP.
-The FEM's drops by 0.4 µV at 28 µm from the axis (8 µm from the membrane)
+The FEM's drops by 0.4 µV at 28 µm from the axis (3 µm from the membrane)
 after the AP and recovers over 20+ ms; at 100 µm it stays flat. With the
 total current fixed, a slow, local change like this points to ion
 concentrations: Na⁺ enters, K⁺ leaves, and they diffuse at different speeds,
