@@ -14,11 +14,20 @@ and saved results.
 
 ## 2026-12-31
 
+**Hay with membrane where it was traced.** Almost no change: soma +38.0 mV,
+still 0.10 ms late; `dend[78]` 8 → 6 mV low. So Hay's delay isn't BBP's.
+Against NEURON at 12.5 µs, all apical sections are within 5 mV.
+
+**A summary figure for V_e** (`docs/figs/ecp_summary.png`) showed something
+missed before: on `ms_iseg_cylinder` the FEM's V_e falls to −3.7 µV after the
+spike, 3 µm from the membrane, where line sources say zero. Diffusion again?
+Equal-diffusion runs started for it and `hh_cylinder`.
+
 **BBP and j7 with membrane where it was traced.** The test in NEURON predicted
 it: BBP's soma now peaks at 5.125 ms, the same as NEURON with 9× segments, and
 `apic[4]` went from +15.5 to +9.9 mV (NEURON +10.1). Sections within 5 mV: 99%
 basal, 100% apical. `dend[71]` −38.2 → −42.5 (NEURON −53.4), more than the 2 mV
-predicted. j7 hardly changed (soma +35.3 → +35.5 mV). Hay is running.
+predicted. j7 hardly changed (soma +35.3 → +35.5 mV).
 - *Still open on BBP:* `dend[71]`, and spiking basal sections 4 mV low.
 
 **Why do Hay's apical dendrites peak 6–10 mV too high?** NEURON isn't

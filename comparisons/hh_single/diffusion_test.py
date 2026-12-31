@@ -1,6 +1,6 @@
 """Is the slow V_e shift after a spike an ion-diffusion potential?
 
-``--run`` repeats hh_single with every ion given the same extracellular
+``--run [SCENARIO]`` repeats hh_single (or another scenario) with every ion given the same extracellular
 diffusion coefficient, chosen to keep the ECS conductivity unchanged, so
 concentration gradients can't make a voltage (writes trace_*.equalD.npz).
 Without it, plots V_e near the membrane from the saved traces.
@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def run():
+def run(scenario="hh_single"):
     sys.path.insert(0, str(HERE.parent))
     import dolfinx
     import CGx.KNPEMI.KNPEMIx_problem as knpemi
@@ -27,7 +27,7 @@ def run():
 
     knpemi.ProblemKNPEMI.__init__ = equal_d
     import runner
-    runner.main("hh_single", tag="equalD")
+    runner.main(scenario, tag="equalD")
 
 
 def plot():
@@ -54,4 +54,7 @@ def plot():
 
 
 if __name__ == "__main__":
-    run() if "--run" in sys.argv else plot()
+    if "--run" in sys.argv:
+        run(*sys.argv[sys.argv.index("--run") + 1:])
+    else:
+        plot()

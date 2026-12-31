@@ -49,7 +49,19 @@ the cable equation can't is tracked in
 [`docs/fem_vs_cable.md`](docs/fem_vs_cable.md). Everything tried, failures
 included, is in the [journal](docs/journal.md):
 
+**Membrane potential**
+
 ![NEURON vs fem_neuron summary](docs/figs/comparison_summary.png)
+
+**Extracellular potential**, at each scenario's nearest probe, and its size
+against distance:
+
+![Extracellular potentials, NEURON vs fem_neuron](docs/figs/ecp_summary.png)
+
+V_e mostly follows NEURON's line-source estimate, usually 3–20% smaller, part
+of which is our mesh. The clearest differences are physical: the cell body
+shadowing the axon's signal (j7), and a slow shift left by ion diffusion after
+each spike (HH single compartment).
 
 ### Works
 
@@ -69,7 +81,7 @@ included, is in the [journal](docs/journal.md):
 
 | Scenario | Status |
 |---|---|
-| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +38.1 vs +39.5 mV, 0.10 ms late; 99% of basal and 94% of apical sections peak within 5 mV. The apical dendrite peaks at −20.9 vs −25.0 mV, but NEURON gives −20.7 with a 5× smaller time step. V_e is 0.74–0.90× the line-source estimate, on a mesh that recovers 80–88% of a known current |
+| Hay 2011 L5 pyramidal (196 sections) | HOC + Import3d ingest, codegen and meshing work (one connected ICS volume, ~400K tets). FEM fires one AP like NEURON: soma +38.0 vs +39.5 mV, 0.10 ms late; 98% of basal and 94% of apical sections peak within 5 mV. The apical dendrite peaks at −20.7 vs −25.0 mV, but NEURON gives −20.7 with a 5× smaller time step. V_e is 0.74–0.89× the line-source estimate, on a mesh that recovers 80–88% of a known current |
 | BBP L5 TTPC1 pyramidal (239 sections, Neocortical Microcircuit portal) | One AP like NEURON: soma +38.0 vs +38.4 mV, one 0.025 ms time step late (none against NEURON with 9× the segments); 99% of basal and 100% of apical sections peak within 5 mV. One basal dendrite is still 11 mV off |
 | Spike timing | On the reconstructed cells spikes come up to 0.1 ms off NEURON's for strong stimuli, and 3.3 ms early on j7 after a 30 ms ramp to threshold. The 25 µs time step causes about half of j7's 3.7 mV soma peak error |
 | Per-segment channel gradients | Membrane tags are per section, so distance-dependent densities (Hay's Ih, Ca hot zone) are averaged over each section |

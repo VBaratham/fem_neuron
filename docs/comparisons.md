@@ -28,6 +28,11 @@ All scenarios at a glance (`python comparisons/summary.py`):
 
 ![NEURON vs fem_neuron summary](figs/comparison_summary.png)
 
+Extracellular potentials from the same runs (`ms_j7` is left out, see the note
+below; `hh_train` is added):
+
+![Extracellular potentials, NEURON vs fem_neuron](figs/ecp_summary.png)
+
 | Scenario | Geometry | V_m agreement |
 |---|---|---|
 | `passive_cylinder` | 1000 × 10 µm passive cable | within 0.03 mV throughout |
@@ -37,7 +42,7 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV; within 1.1 mV throughout |
 | `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −74.9 / −75.0 mV; soma peak +35.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
-| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.1 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV (−19 to −25 depending on NEURON's time step) |
+| `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.0 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.7 / −25.0 mV (−19 to −25 depending on NEURON's time step) |
 | `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +38.0 / +38.4 mV, one time step late (none against NEURON with 9× the segments); axon +30.4 mV, NEURON +35.7 (+30.6 with 9×); apical (291 µm) −56.4 / −56.6 mV |
 
 > **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
@@ -285,7 +290,8 @@ through codegen. 1.9 nA × 5 ms pulse at the soma. Fetch with
 | NEURON | +39.5 mV @ 5.575 ms | −25.0 mV |
 | FEM, first run | +38.0 mV @ 6.050 ms | −12.5 mV |
 | FEM, total resistance only | +37.8 mV @ 5.675 ms | −20.7 mV |
-| FEM, now (`match_axial_profile`) | +38.1 mV @ 5.675 ms | −20.9 mV |
+| FEM, `match_axial_profile` | +38.1 mV @ 5.675 ms | −20.9 mV |
+| FEM, now (also `match_membrane_profile`) | +38.0 mV @ 5.675 ms | −20.7 mV |
 | NEURON, 9× segments | +39.3 mV @ 5.600 ms | −24.0 mV |
 | NEURON, 5× smaller time step | +39.6 mV @ 5.550 ms | −20.7 mV |
 
@@ -295,7 +301,7 @@ and a shorter, fatter section has less axial resistance: 35% less for the
 median Hay section (18% for j7).
 
 At section midpoints the spike's peak is a median 1.7 mV higher in the FEM
-in the 84 basal sections (99% within 5 mV, 87% before `match_axial_profile`)
+in the 84 basal sections (98% within 5 mV, 87% before `match_axial_profile`)
 and 0.5 mV higher in the 109 apical ones (94% within 5 mV). The worst are
 apical sections 6–10 mV too high (`apic[37]`, `[50]`–`[52]`, `[60]`).
 
@@ -306,9 +312,9 @@ apical dendrites sit at the edge of a calcium event, where small errors grow:
 
 | Peak | NEURON, 25 µs | 12.5 µs | 5 µs | 1 µs, 3× segments | FEM, 25 µs |
 |---|---|---|---|---|---|
-| `apic[36]` | −25.0 mV | −22.2 | −20.7 | −19.1 | −20.9 |
-| `apic[51]` | −26.7 mV | −17.4 | −12.0 | −6.7 | −17.0 |
-| `apic[60]` | −31.1 mV | −22.8 | −18.0 | −13.3 | −22.4 |
+| `apic[36]` | −25.0 mV | −22.2 | −20.7 | −19.1 | −20.7 |
+| `apic[51]` | −26.7 mV | −17.4 | −12.0 | −6.7 | −17.2 |
+| `apic[60]` | −31.1 mV | −22.8 | −18.0 | −13.3 | −22.6 |
 
 The FEM falls inside NEURON's own range, but its 25 µs step isn't converged
 either. Tried in NEURON and too small to explain the gap: densities averaged
@@ -316,14 +322,15 @@ over each section, membrane spread along the taper, and a fixed calcium
 reversal potential.
 
 Not explained: the soma stays 1.5–2 mV too positive after the spike, and
-`dend[78]` peaks 8 mV too low (NEURON's misplaced membrane accounts for 2).
+`dend[78]` peaks 6 mV too low. Nor is the 0.1 ms delay, which unlike BBP's
+didn't change with `match_membrane_profile`.
 One 2.1 µm section, `apic[27]`, has no
 membrane in the mesh.
 
 **V_e.** Before the spike V_e is 0.89–0.91× the line-source estimate to
 88 µm and 0.80–0.88× beyond, close to what this mesh recovers of a known
-current (88–80%). Over the spike, peak-to-peak V_e is 0.83–0.90× to 88 µm and
-0.74–0.84× beyond. The FEM waveform is 0.1 ms late, like the spike:
+current (88–80%). Over the spike, peak-to-peak V_e is 0.80–0.89× to 88 µm and
+0.74–0.83× beyond. The FEM waveform is 0.1 ms late, like the spike:
 
 ![hay2011 V_e decomposition](../comparisons/hay2011/ve_decomposition.png)
 
