@@ -398,6 +398,7 @@ class BioConfig(_OptionGroup):
     reversal_source: str = "mechanism"
     match_membrane_area: str = "off"
     match_axial_profile: bool = False
+    match_membrane_profile: bool = False
 
     _CHOICES: ClassVar = {
         "reversal_source": ("mechanism", "nernst", "nmodl_assigned"),
@@ -431,6 +432,11 @@ class BioConfig(_OptionGroup):
             "traced resistance as a function of position, not just its "
             "total: the intracellular conductivity varies along each one, "
             "so pinches and swellings count without being meshed."
+        ),
+        "match_membrane_profile": (
+            "Straightened sections keep their membrane where it was traced "
+            "instead of spread along the taper. Needs "
+            "match_membrane_area='all', which sets each section's total."
         ),
         "axial_conductivity_scale": (
             "Multiplier on the intracellular ion diffusion coefficients "

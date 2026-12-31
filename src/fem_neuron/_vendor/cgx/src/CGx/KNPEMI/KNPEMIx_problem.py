@@ -1152,7 +1152,9 @@ class ProblemKNPEMI(MixedDimensionalProblem):
     def _membrane_area_scale_for(self, gamma_tag):
         """fem_neuron patch: area factor for `gamma_tag`; 1 (which UFL
         drops from the form) when unscaled."""
-        return self.membrane_area_scale.get(int(gamma_tag), 1)
+        scale = self.membrane_area_scale.get(int(gamma_tag), 1)
+        local = getattr(self, "membrane_local_scale", None)   # DG0, set on ICS cells
+        return scale if local is None else scale * local("+")
 
     def set_iclamp_neumann_by_tag(self, by_tag: dict) -> None:
         """fem_neuron patch: register IClamp current density at membrane facets.

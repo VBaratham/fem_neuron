@@ -1,9 +1,9 @@
-"""Put a straightened section's axial resistance where it was traced.
+"""Put a straightened section's resistance and membrane where they were traced.
 
 ``mesh.simplify_pt3d_polyline`` meshes a section as one straight taper with
 the traced shape's total resistance. Real sections pinch and swell, so the
 resistance sits elsewhere along them. Instead of meshing the pinches, scale
-the intracellular conductivity along the taper.
+the intracellular conductivity along the taper, and likewise the membrane.
 """
 from __future__ import annotations
 
@@ -35,6 +35,31 @@ def conductivity_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: flo
     r_mesh = np.diff(_cumulative_resistance(meshed_pts, np.asarray(meshed_d, float), edges))
     r_true = np.diff(_cumulative_resistance(traced_pts, np.asarray(traced_d, float), edges))
     return edges, r_mesh / r_true
+
+
+def _cumulative_lateral(points: np.ndarray, diams: np.ndarray, u: np.ndarray):
+    """∫d ds (lateral area / π) from the start to each arc-length fraction."""
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    x = u * s[-1]
+    knots = np.unique(np.r_[s, x])
+    keep = np.r_[True, np.diff(s) > 0]
+    d = np.interp(knots, s[keep], diams[keep])
+    a = np.r_[0.0, np.cumsum(np.diff(knots) * (d[:-1] + d[1:]) / 2)]
+    return np.interp(x, knots, a)
+
+
+def membrane_profile(traced_pts, traced_d, meshed_pts, meshed_d, bin_um: float = 0.1):
+    """(edges, meshed/traced membrane in each bin).
+
+    The inverse of the membrane factor, so that ``1 / cell_factors(...)`` is
+    the factor averaged over each element.
+    """
+    traced_pts, meshed_pts = np.asarray(traced_pts, float), np.asarray(meshed_pts, float)
+    length = np.linalg.norm(np.diff(meshed_pts, axis=0), axis=1).sum()
+    edges = np.linspace(0.0, 1.0, max(1, int(round(length / bin_um))) + 1)
+    a_mesh = np.diff(_cumulative_lateral(meshed_pts, np.asarray(meshed_d, float), edges))
+    a_true = np.diff(_cumulative_lateral(traced_pts, np.asarray(traced_d, float), edges))
+    return edges, a_mesh / a_true
 
 
 def cell_factors(vertices_um: np.ndarray, paths, profiles, root: int = 0) -> np.ndarray:

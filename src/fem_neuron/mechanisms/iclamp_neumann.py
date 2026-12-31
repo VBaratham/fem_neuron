@@ -40,15 +40,18 @@ import ufl
 from mpi4py import MPI
 
 
-def membrane_area_for_tag(problem, gamma_tag: int) -> float:
+def membrane_area_for_tag(problem, gamma_tag: int, weight=1.0) -> float:
     """Compute total membrane area (m²) of the facets matching `gamma_tag`.
 
     Integrates ``1.0 * dS(gamma_tag)`` across all ranks. Used to convert
     a target IClamp current (A) into a uniform current density (A/m²)
     over the chosen gamma_tag's facets.
     """
-    dS = ufl.Measure("dS", domain=problem.mesh, subdomain_data=problem.boundaries)
-    one_form = dolfinx.fem.form(1.0 * dS(int(gamma_tag)))
+    # A `weight` restricted to one side needs cgx's own measure, whose "+"
+    # is always the intracellular side.
+    dS = (ufl.Measure("dS", domain=problem.mesh, subdomain_data=problem.boundaries)
+          if isinstance(weight, float) else problem.dS)
+    one_form = dolfinx.fem.form(weight * dS(int(gamma_tag)))
     local_area = float(dolfinx.fem.assemble_scalar(one_form))
     return float(problem.mesh.comm.allreduce(local_area, op=MPI.SUM))
 

@@ -87,7 +87,8 @@ still produces the upstream behavior.
 
 - `set_membrane_area_scale(by_tag: dict[int, float])` — factor on every
   capacitive/channel integral over a membrane tag (`_membrane_area_scale_for`);
-  unscaled tags keep the original form.
+  unscaled tags keep the original form. `membrane_local_scale`, a DG0
+  function set on intracellular cells, multiplies it facet by facet.
 
 - **Line ~1133** — `set_iclamp_neumann_by_tag(by_tag: dict[int, Constant])`.
   Register IClamp current density at membrane facets. Must be called

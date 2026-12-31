@@ -1242,17 +1242,24 @@ class _HFacade:
                 print(f"[fem_neuron.config.mesh] bent {names[i]} {dist:.1f} µm "
                       f"away from {names[j]}")
 
-        axial_profiles: tuple = ()
-        if _fem_config.bio.match_axial_profile and simplify_pt3d:
-            from fem_neuron.mesh.axial_profile import conductivity_profile
-            axial_profiles = tuple(
+        def profiles_along(profile) -> tuple:
+            return tuple(
                 None if s._parent_section is None or len(extended_pt3d[id(s)]) < 3
-                else conductivity_profile(
+                else profile(
                     [q[:3] for q in extended_pt3d[id(s)]],
                     [q[3] if q[3] > 0 else float(s.diam) for q in extended_pt3d[id(s)]],
                     path.points_um, path.diameters_um)
                 for s, path in zip(kept_sections, section_paths)
             ) + (None,) * len(bridged_children)
+
+        axial_profiles: tuple = ()
+        membrane_profiles: tuple = ()
+        if simplify_pt3d:
+            from fem_neuron.mesh.axial_profile import conductivity_profile, membrane_profile
+            if _fem_config.bio.match_axial_profile:
+                axial_profiles = profiles_along(conductivity_profile)
+            if _fem_config.bio.match_membrane_profile and match_area == "all":
+                membrane_profiles = profiles_along(membrane_profile)
 
         # IClamp positions: build per-IClamp specs (multi-IClamp support).
         # Each clamp carries (section, x, amp, delay, dur); we map each to
@@ -1376,6 +1383,7 @@ class _HFacade:
                 or (match_area == "soma" and sec._parent_section is None)
             ),
             axial_profiles=axial_profiles,
+            membrane_profiles=membrane_profiles,
             probe_positions_um=tuple(self._v_e_probes_um),
             ena_mV=ena_mV,
             ek_mV=ek_mV,

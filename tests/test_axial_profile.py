@@ -56,14 +56,15 @@ def test_current_does_not_leak_past_a_short_pinch(monkeypatch, shift):
     np.testing.assert_allclose(_fem(True), _run(neuron.h), rtol=0.05)
 
 
-def _fem(match: bool):
+def _fem(match: bool, membrane: bool = False):
     from fem_neuron._h import _HFacade
     from fem_neuron.config import config
     with config.override({
         "mesh": {"primitive_shape": "polygonal_prism", "simplify_pt3d_polyline": True,
                  "ecs_pad_um": 60.0, "h_membrane_um": 1.0, "h_outer_um": 40.0},
         "solver": {"direct_solver": True, "reuse_lhs_matrix": True},
-        "bio": {"match_membrane_area": "all", "match_axial_profile": match},
+        "bio": {"match_membrane_area": "all", "match_axial_profile": match,
+                "match_membrane_profile": membrane},
     }):
         return _run(_HFacade(), match)
 
@@ -78,3 +79,16 @@ def test_pinched_dendrite_matches_neuron():
     print("NEURON", ref, "FEM", on, "FEM, total resistance only", off)
     assert np.abs(on - ref).max() < 0.5 * np.abs(off - ref).max()
     np.testing.assert_allclose(on, ref, rtol=0.08)
+
+
+def test_membrane_sits_where_it_was_traced(monkeypatch):
+    # Thin for half its length, then thick: most membrane is far from the soma.
+    neuron = pytest.importorskip("neuron")
+    neuron.h.load_file("stdrun.hoc")
+    monkeypatch.setitem(globals(), "PINCHED", [
+        (10.0, 2.0), (12.0, 0.6), (45.0, 0.6), (48.0, 3.0), (68.0, 3.0), (70.0, 0.6)])
+    ref = _run(neuron.h)
+    on, off = _fem(True, membrane=True), _fem(True)
+    print("NEURON", ref, "FEM", on, "FEM, membrane along the taper", off)
+    assert np.abs(on - ref).max() < 0.5 * np.abs(off - ref).max()
+    np.testing.assert_allclose(on, ref, rtol=0.05)

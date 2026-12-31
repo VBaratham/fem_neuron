@@ -59,6 +59,8 @@ class CellScenario:
     # Per path in `sections`: None or (edges, factor), the intracellular
     # conductivity along it (config.bio.match_axial_profile).
     axial_profiles: tuple = ()
+    # Same, for where along it the membrane sits (config.bio.match_membrane_profile).
+    membrane_profiles: tuple = ()
 
     # V_e probes in the bulk ECS (3D positions in µm). Interpolated
     # linearly in the ECS cell containing each probe.
@@ -710,14 +712,32 @@ def run_fem_cell(scenario: CellScenario, work_dir: Path,
         # current through a sliver.
         scale = {TAG_MEMBRANE_BASE + i: min(area / meshed[i], 3.0)
                  for i, area in scenario.membrane_areas_um2 if meshed[i] > 0}
+        capped = sum(v == 3.0 for v in scale.values())
         problem.set_membrane_area_scale(scale)
+        if any(p is not None for p in scenario.membrane_profiles):
+            from fem_neuron.mesh.axial_profile import cell_factors
+            _ics = problem.subdomains.indices[problem.subdomains.values == 1].astype(np.int32)
+            _verts = problem.mesh.geometry.x[problem.mesh.geometry.dofmap[_ics]] * 1e6
+            _g = dolfinx.fem.Function(dolfinx.fem.functionspace(problem.mesh, ("DG", 0)))
+            _g.x.array[:] = 1.0
+            _g.x.array[_g.function_space.dofmap.list[_ics, 0]] = 1.0 / cell_factors(
+                _verts, scenario.sections, scenario.membrane_profiles)
+            _g.x.scatter_forward()
+            problem.membrane_local_scale = _g
+            # The local factor only moves membrane: keep each section's total.
+            for i in meshed:
+                tag = TAG_MEMBRANE_BASE + i
+                if tag in scale:
+                    local = membrane_area_for_tag(problem, tag, weight=_g("+")) * 1e12
+                    scale[tag] *= meshed[i] / local
+            problem.set_membrane_area_scale(scale)
         if problem.mesh.comm.rank == 0 and scale:
             q = np.percentile(list(scale.values()), [0, 50, 100])
             print(f"[fem_neuron] membrane area matched on {len(scale)} sections: "
                   f"{sum(meshed.values()):.0f} µm² meshed, "
                   f"{sum(a for _, a in scenario.membrane_areas_um2):.0f} in NEURON; "
                   f"factors min/median/max {q[0]:.2f}/{q[1]:.2f}/{q[2]:.2f}, "
-                  f"{sum(v == 3.0 for v in scale.values())} capped", flush=True)
+                  f"{capped} capped", flush=True)
 
     problem.use_implicit_g_LHS = bool(_fem_config.solver.cn_implicit_g)
     problem.setup_variational_form()
