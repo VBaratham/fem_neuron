@@ -131,10 +131,8 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
   the edge of a calcium event and NEURON's own peaks move by 6–20 mV with a
   finer time step. Neither side is converged, so it can't be judged yet. The
   soma also stays 1.5–2 mV too positive after the spike.
-- BBP: `dend[71]` peaks 15 mV too high and `dend[72]` 7 mV. Membrane placed
-  along the taper instead of as traced explains about half of `dend[72]` but
-  only 2 mV of `dend[71]`. (`dend[105]`–`[107]` were current leaking past
-  pinches in the mesh, now fixed.)
+- BBP: `dend[71]` peaks 11 mV too high. The rest of that branch and the late
+  spike were resistance and membrane put in the wrong places, now fixed.
 - j7: 0.7 mV of the soma peak, and a spike 3.3 ms early after a 30 ms ramp.
 
 ## Looked real, but weren't

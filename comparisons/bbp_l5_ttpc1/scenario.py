@@ -48,7 +48,7 @@ META = {
         # get NEURON's membrane area.
         # The cell's HOC sets ek=-85, ena=50; use them as NEURON does.
         "bio": {"axial_conductivity_scale": 1.0, "reversal_source": "nmodl_assigned",
-                "match_membrane_area": "all", "match_axial_profile": True},
+                "match_membrane_area": "all", "match_axial_profile": True, "match_membrane_profile": True},
         "mesh": {
             "primitive_shape": "polygonal_prism",
             "simplify_pt3d_polyline": True,

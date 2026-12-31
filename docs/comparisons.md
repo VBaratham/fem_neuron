@@ -35,10 +35,10 @@ All scenarios at a glance (`python comparisons/summary.py`):
 | `hh_single` | single HH compartment | AP +38.6 mV at 8.225 ms in both; within 1.2 mV throughout |
 | `hh_cylinder` | 500 × 2 µm HH axon | propagating AP, within 0.23 mV throughout |
 | `ms_iseg_cylinder` | M&S na/kv/pas at iseg densities on a cylinder | peak +49.0 / +49.0 mV, AHP −77.0 / −77.0 mV; within 1.1 mV throughout |
-| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −75.0 / −75.0 mV; soma peak +35.3 / +38.4 mV |
+| `ms_j7_diag` | M&S 1996 j7, 87 sections, 1 nA soma step | iseg AP +57.3 / +57.2 mV at the same time step, AHP −74.9 / −75.0 mV; soma peak +35.5 / +38.4 mV |
 | `ms_j7` | M&S 1996 j7, paper fig1b protocol (0.07 nA) | one AP each; iseg peak +55.1 / +54.8 mV, AHP −74.0 / −73.7 mV, soma +30.4 / +33.8 mV; FEM fires 3.3 ms early (35.98 vs 39.23 ms) after a 30 ms ramp |
 | `hay2011` | Hay 2011 L5b PC, 196 sections | one AP each: soma peak +38.1 / +39.5 mV, 0.10 ms late; apical (504 µm) −20.9 / −25.0 mV (−19 to −25 depending on NEURON's time step) |
-| `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +37.9 / +38.4 mV, 0.08 ms late; axon +30.1 mV, NEURON +35.7 (+30.6 with finer segments); apical (291 µm) −56.2 / −56.6 mV |
+| `bbp_l5_ttpc1` | Blue Brain L5 thick-tufted PC, 239 sections | one AP each: soma peak +38.0 / +38.4 mV, one time step late (none against NEURON with 9× the segments); axon +30.4 mV, NEURON +35.7 (+30.6 with 9×); apical (291 µm) −56.4 / −56.6 mV |
 
 > **Only `ms_j7`'s FEM V_e is still out of date.** It is too small, from an
 > old far-field mesh bug (`tests/test_ecs_far_field.py`), and was read at the
@@ -178,11 +178,12 @@ and one section at the 3× cap on membrane scaling instead of four.
 | FEM, one point | +57.2 mV @ 2.425 ms | +34.5 mV @ 2.575 ms |
 | FEM, traced | +57.3 mV @ 2.375 ms | +34.7 mV @ 2.525 ms |
 | FEM, traced, `match_axial_profile` | +57.3 mV @ 2.400 ms | +35.3 mV @ 2.550 ms |
+| FEM, also `match_membrane_profile` | +57.3 mV @ 2.400 ms | +35.5 mV @ 2.550 ms |
 
 The last row, the current setup, keeps straightened sections' resistance
-where it was traced (see `bbp_l5_ttpc1`).
+and membrane where they were traced (see `bbp_l5_ttpc1`).
 
-**The soma peak was 3.7 mV low before `match_axial_profile` (3.1 now), and
+**The soma peak was 3.7 mV low before `match_axial_profile` (2.9 now), and
 that is mostly accounted for:**
 
 | Cause | Share | Evidence |
@@ -202,10 +203,10 @@ at the peak.
 
 ![j7 spike peak in every section](../comparisons/ms_j7_diag/site_map.png)
 
-The median dendrite is 0.15 mV lower in the FEM; 84% are within 2 mV and 98%
+The median dendrite differs by less than 0.1 mV; 85% are within 2 mV and 98%
 within 5. The outlier, `a3_112`, is NEURON's error: it narrows from 1.4 to
 0.35 µm halfway along, and the model gives it two segments. With nine times
-as many its midpoint peaks near +19 mV, not −15; the FEM says +19.1.
+as many its midpoint peaks near +19 mV, not −15; the FEM says +19.4.
 
 **V_e: what the line-source estimate misses.** Before the spike the FEM's
 V_e is within 2% of NEURON's line-source estimate out to 126 µm and 9% to
@@ -220,7 +221,7 @@ geometry to separate the causes:
 | NEURON currents, line sources | −7.2 µV | 17.3 µV |
 | same, spread over the 3D membrane | −6.6 µV | 17.0 µV |
 | same, cell interior insulating | −2.9 µV | 13.7 µV |
-| FEM | −3.8 µV | 14.3 µV |
+| FEM | −3.8 µV | 13.9 µV |
 
 Spreading the currents over the real surface hardly matters. The cell body
 does: it blocks current, so V_e from the axon is shadowed on the soma's
@@ -372,33 +373,34 @@ where they touched or nearly did.
 
 | | NEURON | NEURON, 9× segments | FEM, total resistance only | FEM |
 |---|---|---|---|---|
-| soma peak | +38.4 mV @ 5.100 ms | +38.7 mV @ 5.125 ms | +37.3 mV @ 5.275 ms | +37.9 mV @ 5.175 ms |
-| `axon[0]` peak | +35.7 mV | +30.6 mV | +29.5 mV | +30.1 mV |
-| `dend[71]` peak (worst) | −53.4 mV | −53.6 mV | −25.4 mV | −38.2 mV |
-| dendrites within 2 / 5 mV of NEURON | | | 59% / 88% | 78% / 98% |
-| apical within 2 / 5 mV of NEURON | | | 85% / 99% | 98% / 99% |
+| soma peak | +38.4 mV @ 5.100 ms | +38.7 mV @ 5.125 ms | +37.3 mV @ 5.275 ms | +38.0 mV @ 5.125 ms |
+| `axon[0]` peak | +35.7 mV | +30.6 mV | +29.5 mV | +30.4 mV |
+| `dend[71]` peak (worst) | −53.4 mV | −53.6 mV | −25.4 mV | −42.5 mV |
+| dendrites within 2 / 5 mV of NEURON | | | 59% / 88% | 85% / 99% |
+| apical within 2 / 5 mV of NEURON | | | 85% / 99% | 99% / 100% |
 
 The resistance is averaged over each mesh element. An earlier version sampled
 it at element midpoints, which let some current leak past short pinches;
 averaging took `dend[105]`–`[107]` from 6 mV too high to about 2.
 
-**What's left** is partly where the membrane sits. A straightened section has
-the right total membrane, but spread along the taper instead of as traced.
-NEURON with its membrane moved the same way:
+**Membrane placement.** A straightened section also had its membrane spread
+along the taper instead of where it was traced. NEURON with its membrane
+moved the same way was as late as the FEM, and matched it at `apic[4]`.
+`bio.match_membrane_profile` puts it back:
 
-| | NEURON, 9× segments | same, membrane as meshed | FEM |
+| | NEURON, 9× segments | FEM, membrane along the taper | FEM, now |
 |---|---|---|---|
-| soma peak time | 5.125 ms | 5.175 ms | 5.175 ms |
-| `apic[4]` peak | +10.1 mV | +15.7 mV | +15.5 mV |
-| `dend[70]` peak | −9.6 mV | −12.5 mV | −13.9 mV |
-| `dend[72]` peak | −33.6 mV | −30.0 mV | −26.1 mV |
-| `dend[71]` peak | −53.6 mV | −51.2 mV | −38.2 mV |
-| mean basal / apical difference from the FEM | 1.36 / 0.49 mV | 1.11 / 0.28 mV | |
+| soma peak | +38.7 mV @ 5.125 ms | +37.9 mV @ 5.175 ms | +38.0 mV @ 5.125 ms |
+| `apic[4]` peak | +10.1 mV | +15.5 mV | +9.9 mV |
+| `dend[72]` peak | −33.6 mV | −26.1 mV | −30.6 mV |
+| `dend[71]` peak | −53.6 mV | −38.2 mV | −42.5 mV |
+| mean basal / apical error | | 1.36 / 0.49 mV | 1.09 / 0.25 mV |
 
-`dend[71]` is still mostly unexplained.
+What's left: `dend[71]` is 11 mV too high, and a few basal sections that spike
+peak about 4 mV low.
 
-**V_e** peak-to-peak is 0.91–1.02× the line-source estimate to 68 µm and
-0.78–0.97× beyond, where a known current shows the mesh itself reads
+**V_e** peak-to-peak is 0.96–1.03× the line-source estimate to 68 µm and
+0.78–0.99× beyond, where a known current shows the mesh itself reads
 12–23% low. Along these probes the insulating cell body barely matters
 (−48.9 µV with it, −48.5 without, at 20 µm); a ring around the soma, as
 done for j7, hasn't been checked.
