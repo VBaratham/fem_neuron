@@ -91,6 +91,10 @@ sources has no ion concentrations outside the cell, so it can't show this.
 
 ![V_e near the membrane with and without unequal ion diffusion](../comparisons/hh_single/diffusion_test.png)
 
+The shift adds up over a spike train (`hh_train`, five spikes 20 ms apart):
+−0.43 µV after the first spike and −1.09 after the fifth, 3 µm from the
+membrane. See [fem_vs_cable.md](fem_vs_cable.md).
+
 ## hh_cylinder
 
 500 µm × 2 µm axon-like cylinder with HH, 21 segments. Brief 1 ms × 1 nA

@@ -12,7 +12,7 @@ proposed cause off (or on) and makes the difference go away (or appear).
 | # | Effect | Changes | Size | Status |
 |---|---|---|---|---|
 | 1 | [The cell body blocks extracellular current](#1-the-cell-body-blocks-extracellular-current) | V_e | up to 60% of the negative peak on j7, ≤ 13% on Hay | confirmed |
-| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.4 µV at 3 µm from the membrane, tens of ms | confirmed |
+| 2 | [Ion diffusion shifts V_e after a spike](#2-ion-diffusion-shifts-v_e-after-a-spike) | V_e | −0.4 µV at 3 µm from the membrane after one spike, −1.1 µV after five at 50 Hz | confirmed |
 | 3 | [Current comes from a surface, not a line](#3-current-comes-from-a-surface-not-a-line) | V_e | ≤ 9% at 20–40 µm on j7, mostly less | confirmed, small |
 | 4 | [Resistance where a process opens into the soma](#4-resistance-where-a-process-opens-into-the-soma) | V_m | under 0.3 mV of j7's soma peak | estimated |
 
@@ -70,6 +70,22 @@ equal extracellular diffusion coefficients:
 
 For scale, V_e at 3 µm is 0.57 µV before the spike. The shift arrives later
 farther out, as something carried by diffusion should. V_m doesn't change.
+
+**It builds up.** Over five spikes 20 ms apart (`comparisons/hh_train`) each
+spike adds to what the last left behind. No net current crosses the membrane
+between pulses, so the line-source V_e there is exactly zero:
+
+| Largest shift after spike | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| 3 µm | −0.43 µV | −0.68 | −0.85 | −0.99 | −1.09 |
+| 6 µm | −0.20 µV | −0.37 | −0.50 | −0.61 | −0.71 |
+| 15 µm | −0.04 µV | −0.11 | −0.19 | −0.26 | −0.32 |
+| 25 µm | 0.00 µV | −0.01 | −0.04 | −0.07 | −0.10 |
+
+Each step is smaller than the last near the membrane, but it hasn't leveled
+off by the fifth spike. V_m still matches NEURON (spike peaks to 0.1 mV).
+
+![V_e left behind by each spike adds up](../comparisons/hh_train/buildup.png)
 
 - **Control:** giving every ion the same extracellular diffusion coefficient,
   with conductivity unchanged, removes it
@@ -142,7 +158,7 @@ the cross-sections are a mesh artifact, so the physical part is smaller.
 
 ## Worth trying next
 
-- A spike train in `hh_single`: does the diffusion shift build up?
-- The same with a narrow extracellular space, closer to tissue.
+- The spike train with a narrow extracellular space, closer to tissue.
+- A longer train: where does the diffusion shift level off?
 - The equal-diffusion control on `hh_cylinder`, then on a real cell.
 - A ring of probes around BBP's soma.
