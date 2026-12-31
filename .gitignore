@@ -38,7 +38,9 @@ comparisons/*/trace_*.npz
 # Experimental / diagnostic scripts kept locally but excluded from
 # the public release. Re-add specific items individually with
 # `git add -f` if you want them in the repo.
-experiments/
+experiments/*
+!experiments/controls/
+experiments/controls/_out/
 scripts/
 comparisons/*/_archive/
 docs/figs/ms_j7_*.png
@@ -46,7 +48,6 @@ docs/figs/ms_j7_*.png
 # Internal dev docs kept locally but not in the public release.
 PROJECT_PLAN.md
 docs/results.md
-docs/journal.md
 
 # Variant runs (runner.py --tag); redraw with --tag TAG --replot
 comparisons/*/overlay.*.png
