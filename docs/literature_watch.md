@@ -4,6 +4,19 @@ Monthly automated scan for new EMI / KNP-EMI / neuron-FEM literature and tooling
 
 ---
 
+## 2027-01-01 — January 2027 watch (window: 2026-12-01 → 2027-01-01)
+
+*1 minor item. No new arXiv/bioRxiv papers found citing arXiv:2512.03224 or on 3D EMI/KNP-EMI neurons (searches returned only known work). Repo activity checked via public web pages (the `gh` API was not authorized for these repos). knp-emi-cgx, EMIx quiet; nEuronMI and Alpha_Mesh_Swc not checked successfully (partial).*
+
+## 2026-12-15 — emimesh: separate_cells multiprocessing fix for platforms without fork
+
+- **Type:** repo-activity
+- **Source:** https://github.com/scientificcomputing/emimesh/commits/main
+- **Authors / Maintainers:** Marius Causemann (Simula Research Laboratory)
+- **Relevance:** Two small commits (df3bc23, 8cb28f7) make the `separate_cells` process pool use spawn where fork is unavailable (Windows), plus a regression test. Follow-up to the Nov 23 feature; no action needed in fem_neuron.
+
+---
+
 ## 2026-12-01 — December 2026 watch (window: 2026-11-01 → 2026-12-01)
 
 *2 items found. arXiv: Centofanti/Benedusi et al. multi-GPU EMI acceleration in FEniCSx (arXiv:2611.03181, Nov 2). Repo activity: emimesh adds `separate_cells` integer-programming feature for EM reconstructions (Nov 23), plus joint-surface speedup and topology-repair updates (Nov 7–8). knp-emi-cgx, EMIx, Alpha_Mesh_Swc, nEuronMI quiet.*
